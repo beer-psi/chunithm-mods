@@ -66,7 +66,7 @@ void iat_hook_table_apply(
                 if (mode == IatApplyModeApply) {
                     *sym.link = (void*)firstThunk->u1.Function;
                     firstThunk->u1.Function = (decltype(firstThunk->u1.Function))sym.patch;
-                } else {
+                } else if (*sym.link != nullptr) {
                     firstThunk->u1.Function = (decltype(firstThunk->u1.Function))*sym.link;
                     *sym.link = nullptr;
                 }

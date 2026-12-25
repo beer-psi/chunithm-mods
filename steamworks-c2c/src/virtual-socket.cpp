@@ -194,8 +194,10 @@ bool virtual_socket_init(HMODULE module, MODULEINFO* modinfo) {
 }
 
 void virtual_socket_dtor(HMODULE module) {
-    delete g_SteamCallbacks;
-    g_SteamCallbacks = nullptr;
+    if (g_SteamCallbacks != nullptr) {
+        delete g_SteamCallbacks;
+        g_SteamCallbacks = nullptr;
+    }
 
     hook_projSys_AmNetwork_GetAddress.reset();
     hook_projSys_AmKeychip_GetBroadcastAddress.reset();

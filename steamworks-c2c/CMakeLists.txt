@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(steamworks_c2c VERSION 0.1.0 LANGUAGES CXX)
+project(steamworks_c2c VERSION 0.1.1 LANGUAGES CXX)
 
 # set(USE_ZLIB false)
 # FetchContent_Declare(

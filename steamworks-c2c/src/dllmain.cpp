@@ -38,14 +38,59 @@ bool __stdcall detour_IsDipSwitchOn(unsigned int index) {
     return hook_IsDipSwitchOn.stdcall<bool>(index);
 }
 
+DWORD WINAPI load_mod(void* handle) {
+    if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+        WaitForSingleObject(handle, 1000);
+        CloseHandle(handle);
+    }
+
+    // TODO: Should not fail if there is another mod that started SteamAPI before us
+    SteamErrMsg steamErrMsg;
+    if (SteamAPI_InitEx(&steamErrMsg) != k_ESteamAPIInitResult_OK) {
+        MessageBoxA(nullptr, steamErrMsg, "Failed to initialize Steam API", MB_OK | MB_ICONERROR);
+        return -1;
+    }
+
+    MODULEINFO module_info;
+    if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleA(nullptr), &module_info, sizeof(MODULEINFO))) {
+        return -1;
+    }
+
+    const auto module_span = std::span<char const>((char*)module_info.lpBaseOfDll, module_info.SizeOfImage);
+    auto match_DispatchMessages = find_DispatchMessages(module_span, (uintptr_t)module_info.lpBaseOfDll);
+    auto match_IsDipSwitchOn = find_IsDipSwitchOn(module_span, (uintptr_t)module_info.lpBaseOfDll);
+
+    if (!match_DispatchMessages || !match_IsDipSwitchOn) {
+        MessageBoxA(nullptr, "Could not match signatures", nullptr, MB_OK | MB_ICONERROR);
+        return -1;
+    }
+
+    hook_DispatchMessages = safetyhook::create_inline(std::get<1>(*match_DispatchMessages), detour_DispatchMessages);
+    hook_IsDipSwitchOn = safetyhook::create_inline(std::get<1>(*match_IsDipSwitchOn), detour_IsDipSwitchOn);
+
+    if (!virtual_socket_init(nullptr, &module_info)
+        || !gui_init(nullptr, &module_info)) {
+            MessageBoxA(nullptr, "Virtual socket/GUI subsystem failed to initialize", nullptr, MB_OK | MB_ICONERROR);
+        return -1;
+    }
+
+    //virtual_socket_debug_init(nullptr);
+
+    return 0;
+}
+
+void unload_mod() {
+    gui_dtor(nullptr);
+    //virtual_socket_debug_dtor(nullptr);
+    virtual_socket_dtor(nullptr);
+    hook_DispatchMessages.reset();
+    hook_IsDipSwitchOn.reset();
+    SteamAPI_Shutdown();
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {
     if (fdwReason == DLL_PROCESS_DETACH) {
-        gui_dtor(nullptr);
-        //virtual_socket_debug_dtor(nullptr);
-        virtual_socket_dtor(nullptr);
-        hook_DispatchMessages.reset();
-        hook_IsDipSwitchOn.reset();
-        SteamAPI_Shutdown();
+        unload_mod();
         return TRUE;
     }
 
@@ -55,36 +100,17 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {
 
     DisableThreadLibraryCalls(hinstDLL);
 
-    SteamErrMsg steamErrMsg;
-    if (SteamAPI_InitEx(&steamErrMsg) != k_ESteamAPIInitResult_OK) {
-        MessageBoxA(nullptr, steamErrMsg, "Failed to initialize Steam API", MB_OK | MB_ICONERROR);
-        return FALSE;
+    HANDLE currentThread = nullptr;
+    BOOL result = DuplicateHandle(
+        GetCurrentProcess(), GetCurrentThread(),
+        GetCurrentProcess(), &currentThread,
+        SYNCHRONIZE, FALSE, 0);
+
+    if (result) {
+        CreateThread(NULL, 0, load_mod, currentThread, 0, NULL);
+    } else {
+        load_mod(nullptr);
     }
-
-    MODULEINFO module_info;
-    if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleA(nullptr), &module_info, sizeof(MODULEINFO))) {
-        return FALSE;
-    }
-
-    const auto module_span = std::span<char const>((char*)module_info.lpBaseOfDll, module_info.SizeOfImage);
-    auto match_DispatchMessages = find_DispatchMessages(module_span, (uintptr_t)module_info.lpBaseOfDll);
-    auto match_IsDipSwitchOn = find_IsDipSwitchOn(module_span, (uintptr_t)module_info.lpBaseOfDll);
-
-    if (!match_DispatchMessages || !match_IsDipSwitchOn) {
-        MessageBoxA(nullptr, "Could not match signatures", nullptr, MB_OK | MB_ICONERROR);
-        return FALSE;
-    }
-
-    hook_DispatchMessages = safetyhook::create_inline(std::get<1>(*match_DispatchMessages), detour_DispatchMessages);
-    hook_IsDipSwitchOn = safetyhook::create_inline(std::get<1>(*match_IsDipSwitchOn), detour_IsDipSwitchOn);
-
-    if (!virtual_socket_init(nullptr, &module_info)
-        || !gui_init(nullptr, &module_info)) {
-            MessageBoxA(nullptr, "Virtual socket/GUI subsystem failed to initialize", nullptr, MB_OK | MB_ICONERROR);
-        return FALSE;
-    }
-
-    //virtual_socket_debug_init(nullptr);
 
     return TRUE;
 }

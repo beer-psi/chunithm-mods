@@ -147,14 +147,16 @@ bool gui_init(HMODULE module, MODULEINFO* modinfo) {
 }
 
 void gui_dtor(HMODULE module) {
-    delete g_SteamGUICallbacks;
-    g_SteamGUICallbacks = nullptr;
+    if (g_SteamGUICallbacks != nullptr) {
+        delete g_SteamGUICallbacks;
+        g_SteamGUICallbacks = nullptr;
+    }
 
     hook_IDirect3D9Device_Reset.reset();
     hook_IDirect3D9Device_EndScene.reset();
     hook_IDirect3D9Device.reset();
 
-    if (orig_WndProc && g_hwnd) {
+    if (orig_WndProc != nullptr && g_hwnd != nullptr) {
         SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)orig_WndProc);
     }
 
