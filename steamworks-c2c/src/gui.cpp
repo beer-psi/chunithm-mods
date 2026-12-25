@@ -1,5 +1,7 @@
 #include "gui.h"
 
+#include <format>
+
 #include <bcrypt.h>
 #include <d3d9.h>
 
@@ -103,6 +105,7 @@ static bool g_LobbyJoinable = false;
 static std::string g_CreateLobbyError = {};
 static std::string g_JoinLobbyError = {};
 static CSteamID g_LobbyIDToJoin = {};
+static bool g_UIBusy = false;
 
 static iat_hook_symbol cgd3d9_hook_syms[] = {
     {
@@ -170,6 +173,8 @@ static void draw_ui() {
     CSteamID lobbyID = virtual_socket_get_lobby_id();
     static char lobbyIDToJoinString[32] = { 0 };
 
+    ImGui::BeginDisabled(g_UIBusy);
+
     if (lobbyID.IsValid()) {
         CSteamID owner = smm->GetLobbyOwner(lobbyID);
         std::string code = LobbyIDToCode(lobbyID);
@@ -228,6 +233,7 @@ static void draw_ui() {
         }
     } else {
         if (ImGui::Button("Create lobby")) {
+            g_UIBusy = true;
             g_CreateLobbyError.clear();
 
             g_SteamGUICallbacks->m_LobbyCreatedCallResult.Set(
@@ -258,6 +264,7 @@ static void draw_ui() {
         });
         ImGui::SameLine();
         if (ImGui::Button("Join lobby")) {
+            g_UIBusy = true;
             g_LobbyIDToJoin = LobbyCodeToID(lobbyIDToJoinString);
 
             if (g_LobbyIDToJoin.IsValid()) {
@@ -270,13 +277,57 @@ static void draw_ui() {
         if (g_JoinLobbyError.size() > 0) {
             ImGui::Text("%s", g_JoinLobbyError.data());
         }
-
     }
 
+    ImGui::EndDisabled();
     ImGui::End();
 }
 
+void SteamGUICallbacks::OnLobbyDataUpdate(LobbyDataUpdate_t *pParam) {
+    if (pParam->m_ulSteamIDLobby != g_LobbyIDToJoin.ConvertToUint64()) {
+        return;
+    }
+
+    ISteamMatchmaking* smm = SteamMatchmaking();
+    CSteamID lobbyID = g_LobbyIDToJoin;
+    g_LobbyIDToJoin.Clear();
+
+    if (!pParam->m_bSuccess) {
+        g_JoinLobbyError.assign("The lobby does not exist.");
+        g_UIBusy = false;
+        return;
+    }
+
+    if (strcmp(smm->GetLobbyData(lobbyID, "mod"), "steamworks-c2c") != 0) {
+        g_JoinLobbyError.assign("This lobby is not for Steamworks Cabinet-to-Cabinet matching.");
+        g_UIBusy = false;
+        return;
+    }
+
+    const char* lobbyRomVersion = smm->GetLobbyData(lobbyID, "rom_version");
+    std::string romVersion = FormatVersionInfo(GetRomVersionInfo());
+
+    if (strcmp(lobbyRomVersion, romVersion.data()) != 0) {
+        g_JoinLobbyError = std::format("This lobby is on a different game version (lobby: {}, yours: {})", lobbyRomVersion, romVersion);
+        g_UIBusy = false;
+        return;
+    }
+
+    const char* lobbyDataVersion = smm->GetLobbyData(lobbyID, "data_version");
+    std::string dataVersion = FormatVersionInfo(GetDataVersionInfo());
+
+    if (strcmp(lobbyDataVersion, dataVersion.data()) != 0) {
+        g_JoinLobbyError = std::format("This lobby is on a different data version (lobby: {}, yours: {})", lobbyDataVersion, dataVersion);
+        g_UIBusy = false;
+        return;
+    }
+
+    smm->JoinLobby(lobbyID);
+}
+
 void SteamGUICallbacks::OnLobbyEnter(LobbyEnter_t *pParam) {
+    g_UIBusy = false;
+
     switch (pParam->m_EChatRoomEnterResponse) {
     case k_EChatRoomEnterResponseSuccess:
         g_JoinLobbyError.clear();
@@ -294,49 +345,30 @@ void SteamGUICallbacks::OnLobbyEnter(LobbyEnter_t *pParam) {
         g_JoinLobbyError.assign("Unexpected error trying to join lobby.");
         break;
     default:
-        g_JoinLobbyError.assign("Unable to join lobby.");
+        g_JoinLobbyError = std::format("Unable to join lobby (Steam error {}).", (int)pParam->m_EChatRoomEnterResponse);
         break;
     }
 }
 
-void SteamGUICallbacks::OnLobbyDataUpdate(LobbyDataUpdate_t *pParam) {
-    if (pParam->m_ulSteamIDLobby != g_LobbyIDToJoin.ConvertToUint64()) {
-        return;
-    }
-
-    ISteamMatchmaking* smm = SteamMatchmaking();
-    CSteamID lobbyID = g_LobbyIDToJoin;
-    g_LobbyIDToJoin.Clear();
-
-    if (!pParam->m_bSuccess) {
-        g_JoinLobbyError.assign("The lobby does not exist.");
-        return;
-    }
-
-    if (strcmp(smm->GetLobbyData(lobbyID, "mod"), "steamworks-c2c") != 0) {
-        g_JoinLobbyError.assign("This lobby is not for Steamworks Cabinet-to-Cabinet matching.");
-        return;
-    }
-
-    if (strcmp(smm->GetLobbyData(lobbyID, "rom_version"), FormatVersionInfo(GetRomVersionInfo()).data()) != 0) {
-        g_JoinLobbyError.assign("This lobby is on a different game version.");
-        return;
-    }
-
-    if (strcmp(smm->GetLobbyData(lobbyID, "data_version"), FormatVersionInfo(GetDataVersionInfo()).data()) != 0) {
-        g_JoinLobbyError.assign("This lobby is on a different data version.");
-        return;
-    }
-
-    smm->JoinLobby(lobbyID);
-}
-
 void SteamGUICallbacks::OnGameLobbyJoinRequested(GameLobbyJoinRequested_t *pParam) {
     g_LobbyIDToJoin = pParam->m_steamIDLobby;
+    g_UIBusy = true;
     SteamMatchmaking()->RequestLobbyData(pParam->m_steamIDLobby);
 }
 
 void SteamGUICallbacks::OnLobbyCreated(LobbyCreated_t *pCallback, bool bIOFailure) {
+    g_UIBusy = false;
+
+    if (bIOFailure) {
+        g_CreateLobbyError.assign("A network error occured trying to create the lobby.");
+        return;
+    }
+
+    if (pCallback->m_eResult != k_EResultOK) {
+        g_CreateLobbyError = std::format("Failed to create lobby (Steam error {})", (int)pCallback->m_eResult);
+        return;
+    }
+
     if (bIOFailure || pCallback->m_eResult != k_EResultOK) {
         return;
     }
@@ -353,13 +385,8 @@ void SteamGUICallbacks::OnLobbyCreated(LobbyCreated_t *pCallback, bool bIOFailur
 }
 
 static std::string FormatVersionInfo(VersionInfo* versionInfo) {
-    std::string result(32, '\0');
-    int n = snprintf(result.data(), result.size(), "%u.%02u.%02u",
+    return std::format("{}.{:02}.{:02}",
         versionInfo->VerMajor, versionInfo->VerMinor, versionInfo->VerRelease);
-
-    result.resize(n);
-
-    return std::move(result);
 }
 
 static HRESULT __cdecl detour_cgD3D9SetDevice(IDirect3DDevice9* pDevice) {
@@ -418,10 +445,11 @@ static LRESULT detour_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
     if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam) && g_show) {
         return 1;
     }
-    if ((uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN) && wParam == (WPARAM)VK_INSERT) {
+
+    if (GetAsyncKeyState(VK_INSERT) < 0) {
         g_show = !g_show;
-        return 0;
     }
+
     return CallWindowProcW(orig_WndProc, hWnd, uMsg, wParam, lParam);
 }
 
