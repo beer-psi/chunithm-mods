@@ -34,6 +34,7 @@
 
 #include <ppp.h>
 #include <safetyhook.hpp>
+#include <spdlog/spdlog.h>
 #include <steam/steam_api.h>
 
 #include "iat-hook.h"
@@ -327,7 +328,8 @@ void SteamCallbacks::OnLobbyChatMessage(LobbyChatMsg_t *pParam) {
     srcLobbyID.SetFromUint64(pParam->m_ulSteamIDLobby);
 
     if (srcLobbyID != g_LobbyID) {
-        OutputDebugStringA("Received lobby chat message meant for another lobby\n");
+        spdlog::warn("Received lobby chat message meant for another lobby (current: {}, message: {})",
+            g_LobbyID.ConvertToUint64(), srcLobbyID.ConvertToUint64());
         return;
     }
 
@@ -347,7 +349,7 @@ void SteamCallbacks::OnLobbyChatMessage(LobbyChatMsg_t *pParam) {
     }
 
     if (ip == 0) {
-        OutputDebugStringA("Received lobby chat message from unknown user\n");
+        spdlog::warn("Received lobby chat message from unknown user {}", srcUser.ConvertToUint64());
         return;
     }
 
@@ -367,10 +369,8 @@ void SteamCallbacks::OnLobbyChatMessage(LobbyChatMsg_t *pParam) {
 }
 
 void SteamCallbacks::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedCallback_t *pParam) {
-    char msg[256];
-    snprintf(msg, 256, "SteamCallbacks::OnNetConnectionStatusChanged handle=%u old=%d new=%d\n",
-        pParam->m_hConn, pParam->m_eOldState, pParam->m_info.m_eState);
-    OutputDebugStringA(msg);
+    spdlog::debug("SteamCallbacks::OnNetConnectionStatusChanged handle={} old={} new={}",
+        pParam->m_hConn, (int)pParam->m_eOldState, (int)pParam->m_info.m_eState);
 
     ISteamNetworkingSockets* sns = SteamNetworkingSockets();
 
@@ -386,13 +386,17 @@ void SteamCallbacks::OnNetConnectionStatusChanged(SteamNetConnectionStatusChange
                 return;
             }
 
-            if (sns->AcceptConnection(pParam->m_hConn) != k_EResultOK) {
-                OutputDebugStringA("Failed to accept connection\n");
+            EResult acceptResult = sns->AcceptConnection(pParam->m_hConn);
+
+            if (acceptResult != k_EResultOK) {
+                spdlog::error("Failed to accept connection from user {}: {}",
+                    pParam->m_info.m_identityRemote.GetSteamID64(),
+                    (int)acceptResult);
                 sns->CloseConnection(pParam->m_hConn, 0, "accept rejected", false);
                 return;
             }
 
-            OutputDebugStringA("Enqueueing connection to listen socket\n");
+            spdlog::debug("Enqueueing connection to listen socket");
             s->pending.emplace_back(pParam->m_hConn, pParam->m_info.m_identityRemote.GetSteamID());
             return;
         }
@@ -409,7 +413,8 @@ void SteamCallbacks::OnNetConnectionStatusChanged(SteamNetConnectionStatusChange
         }
 
         if (s == nullptr) {
-            OutputDebugStringA("Could not find socket by connection or peer ID\n");
+            spdlog::error("Dropping connection {} from {} because the associated virtual socket could not be found.",
+                pParam->m_hConn, pParam->m_info.m_identityRemote.GetSteamID64());
             sns->CloseConnection(pParam->m_hConn, 0, "no listener", false);
         }
 
@@ -426,8 +431,8 @@ void SteamCallbacks::OnNetConnectionStatusChanged(SteamNetConnectionStatusChange
     }
     case k_ESteamNetworkingConnectionState_ClosedByPeer:
     case k_ESteamNetworkingConnectionState_ProblemDetectedLocally: {
-        snprintf(msg, 256, "end reason: %d %s\n", pParam->m_info.m_eEndReason, pParam->m_info.m_szEndDebug);
-        OutputDebugStringA(msg);
+        spdlog::debug("Connection {} closed: reason={} debug={}",
+            pParam->m_hConn, (int)pParam->m_info.m_eEndReason, pParam->m_info.m_szEndDebug);
 
         VirtualSocket* s = find_virtual_socket_by_connection(pParam->m_hConn);
 
@@ -783,16 +788,8 @@ static int WSAAPI detour_bind(SOCKET s, const sockaddr* name, int namelen) {
     }
 
     uint32_t ip = ntohl(sa->sin_addr.s_addr);
-    char msg[512];
-    snprintf(msg, 512,
-        "detour_bind: virtualizing socket binding to %3i.%3i.%3i.%3i:%u\n",
-        (ip >> 24) & 0xFF,
-        (ip >> 16) & 0xFF,
-        (ip >> 8) & 0xFF,
-        ip & 0xFF,
-        ntohs(sa->sin_port)
-    );
-    OutputDebugStringA(msg);
+    spdlog::debug("detour_bind: virtualizing socket binding to {}.{}.{}.{}:{}",
+        (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
 
     it->second.addr = *(const sockaddr_in*)name;
 
@@ -815,7 +812,7 @@ static int WSAAPI detour_listen(SOCKET s, int backlog) {
     // we assume that the host opens a single port for hosting c2c sessions
     it->second.listen = SteamNetworkingSockets()->CreateListenSocketP2P(ntohs(it->second.addr.sin_port), 0, nullptr);
 
-    OutputDebugStringA("detour_listen: creating socket on steam\n");
+    spdlog::debug("detour_listen: creating socket on steam\n");
 
     WSASetLastError(0);
     return 0;
@@ -843,16 +840,8 @@ static int WSAAPI detour_sendto(SOCKET s, const char* buf, int len, int flags, c
     }
 
     uint32_t ip = ntohl(sa->sin_addr.s_addr);
-    // char msg[512];
-    // snprintf(msg, 512,
-    //     "detour_sendto: virtualizing socket sending to %3i.%3i.%3i.%3i:%u\n",
-    //     (ip >> 24) & 0xFF,
-    //     (ip >> 16) & 0xFF,
-    //     (ip >> 8) & 0xFF,
-    //     ip & 0xFF,
-    //     ntohs(sa->sin_port)
-    // );
-    // OutputDebugStringA(msg);
+    spdlog::debug("detour_sendto: virtualizing sending to {}.{}.{}.{}:{}",
+        (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
 
     if (ip == BROADCAST_IP) {
         if (g_LobbyID.IsValid()) {
@@ -898,7 +887,7 @@ static int WSAAPI detour_sendto(SOCKET s, const char* buf, int len, int flags, c
     }
 
     if (!id.IsValid()) {
-        OutputDebugStringA("could not determine target for sending packets to\n");
+        spdlog::error("could not determine target for sending packets to\n");
         WSASetLastError(WSAENETUNREACH);
         return SOCKET_ERROR;
     }
@@ -979,24 +968,15 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
     }
 
     CSteamID id = steam_id_from_virtual_ip(ip);
-    char msg[512];
-    snprintf(msg, 512,
-        "detour_connect: virtualizing socket %p (state %d) connecting to %3i.%3i.%3i.%3i:%u (steam user %llu)\n",
-        (void*)s,
-        it->second.state,
-        (ip >> 24) & 0xFF,
-        (ip >> 16) & 0xFF,
-        (ip >> 8) & 0xFF,
-        ip & 0xFF,
-        ntohs(sa->sin_port),
-        id.ConvertToUint64()
-    );
-    OutputDebugStringA(msg);
+    spdlog::debug("detour_connect: virtualizing socket {} (state {}) connecting to {}.{}.{}.{}:{} (steam user {})",
+        (void*)s, (int)it->second.state,
+        (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port),
+        id.ConvertToUint64());
 
     switch (it->second.state) {
     case VirtualSocket::TcpState::Idle: {
         if (!id.IsValid()) {
-            OutputDebugStringA("detour_connect: failed to connect to target (could not determine steam ID from IP)");
+            spdlog::error("detour_connect: failed to connect to target (could not determine steam ID from IP)");
             WSASetLastError(WSAENETUNREACH);
             return SOCKET_ERROR;
         }
@@ -1012,15 +992,14 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
             ident, ntohs(sa->sin_port), 0, nullptr);
 
         if (it->second.conn == k_HSteamNetConnection_Invalid) {
-            OutputDebugStringA("detour_connect: failed to connect to target (steam returned invalid handle)\n");
+            spdlog::error("detour_connect: failed to connect to target (steam returned invalid handle)\n");
             it->second.state = VirtualSocket::TcpState::Failed;
 
             WSASetLastError(WSAECONNREFUSED);
             return SOCKET_ERROR;
         }
 
-        snprintf(msg, 512, "detour_connect: steam connection handle: %u\n", it->second.conn);
-        OutputDebugStringA(msg);
+        spdlog::debug("detour_connect: steam connection handle: {}", it->second.conn);
 
         WSASetLastError(WSAEWOULDBLOCK);
         return SOCKET_ERROR;
@@ -1052,7 +1031,7 @@ static SOCKET WSAAPI detour_accept(SOCKET s, sockaddr* addr, int* addrlen) {
 
     if (it->second.kind != VirtualSocket::Kind::Listen) {
         // what the fuck?
-        OutputDebugStringA("detour_accept: not virtualizing a non-listen socket passed to accept()\n");
+        spdlog::warn("detour_accept: not virtualizing a non-listen socket passed to accept()");
         g_VirtualSockets.erase(it);
         return orig_accept(s, addr, addrlen);
     }
@@ -1067,12 +1046,12 @@ static SOCKET WSAAPI detour_accept(SOCKET s, sockaddr* addr, int* addrlen) {
     CSteamID id = p.second;
     it->second.pending.pop_front();
 
-    OutputDebugStringA("detour_accept: creating virtual socket for steam connection\n");
+    spdlog::debug("detour_accept: creating virtual socket for steam connection");
 
     uint32_t ip = virtual_ip_from_steam_id(id);
 
     if (ip == 0) {
-        OutputDebugStringA("detour_accept: could not determine virtual IP for steam user\n");
+        spdlog::error("detour_accept: could not determine virtual IP for steam user");
         WSASetLastError(WSAEFAULT);
         return INVALID_SOCKET;
     }
@@ -1117,7 +1096,7 @@ static int WSAAPI detour_send(SOCKET s, const char* buf, int len, int flags) {
 
     if (it->second.kind != VirtualSocket::Kind::Tcp) {
         // what the fuck?
-        OutputDebugStringA("detour_send: not virtualizing non-tcp socket passed to send()\n");
+        spdlog::warn("detour_send: not virtualizing non-tcp socket passed to send()");
         g_VirtualSockets.erase(it);
         return orig_send(s, buf, len, flags);
     }
@@ -1135,8 +1114,7 @@ static int WSAAPI detour_send(SOCKET s, const char* buf, int len, int flags) {
             return len;
         }
 
-        snprintf(msg, 256, "SteamNetworkingSockets::SendMessageToConnection failed: %d\n", r);
-        OutputDebugStringA(msg);
+        spdlog::error("SteamNetworkingSockets::SendMessageToConnection failed: {}", (int)r);
 
         WSASetLastError(WSAECONNRESET);
         return SOCKET_ERROR;
@@ -1166,7 +1144,7 @@ static int WSAAPI detour_recv(SOCKET s, char* buf, int len, int flags) {
 
     if (it->second.kind != VirtualSocket::Kind::Tcp) {
         // what the fuck?
-        OutputDebugStringA("detour_recv: not virtualizing non-tcp socket passed to recv()\n");
+        spdlog::warn("detour_recv: not virtualizing non-tcp socket passed to recv()");
         g_VirtualSockets.erase(it);
         return orig_recv(s, buf, len, flags);
     }

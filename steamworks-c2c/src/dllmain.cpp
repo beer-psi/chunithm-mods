@@ -11,6 +11,8 @@
 
 #include <ppp.h>
 #include <safetyhook.hpp>
+#include <spdlog/spdlog.h>
+#include <spdlog/sinks/msvc_sink.h>
 #include <steam/steam_api.h>
 
 #include "gui.h"
@@ -44,15 +46,25 @@ DWORD WINAPI load_mod(void* handle) {
         CloseHandle(handle);
     }
 
+    spdlog::set_default_logger(
+        spdlog::create<spdlog::sinks::msvc_sink_mt>("steamworks-c2c"));
+
+#ifdef _DEBUG
+    spdlog::set_level(spdlog::level::trace);
+#endif
+
+    spdlog::info("steamworks-c2c v{}", META_PROJECT_VERSION);
+
     // TODO: Should not fail if there is another mod that started SteamAPI before us
     SteamErrMsg steamErrMsg;
     if (SteamAPI_InitEx(&steamErrMsg) != k_ESteamAPIInitResult_OK) {
-        MessageBoxA(nullptr, steamErrMsg, "Failed to initialize Steam API", MB_OK | MB_ICONERROR);
+        spdlog::error("Failed to initialize Steam API: {}", steamErrMsg);
         return -1;
     }
 
     MODULEINFO module_info;
     if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleA(nullptr), &module_info, sizeof(MODULEINFO))) {
+        spdlog::error("Could not get process module information: 0x{:X}", GetLastError());
         return -1;
     }
 
@@ -61,18 +73,22 @@ DWORD WINAPI load_mod(void* handle) {
     auto match_IsDipSwitchOn = find_IsDipSwitchOn(module_span, (uintptr_t)module_info.lpBaseOfDll);
 
     if (!match_DispatchMessages || !match_IsDipSwitchOn) {
-        MessageBoxA(nullptr, "Could not match signatures", nullptr, MB_OK | MB_ICONERROR);
+        spdlog::error("Could not find signatures");
         return -1;
     }
+
+    spdlog::debug("found message queue dispatch function at 0x{:X}", std::get<1>(*match_DispatchMessages));
+    spdlog::debug("found IsDipSwitchOn wrapper function at 0x{:X}", std::get<1>(*match_IsDipSwitchOn));
 
     hook_DispatchMessages = safetyhook::create_inline(std::get<1>(*match_DispatchMessages), detour_DispatchMessages);
     hook_IsDipSwitchOn = safetyhook::create_inline(std::get<1>(*match_IsDipSwitchOn), detour_IsDipSwitchOn);
 
-    if (!virtual_socket_init(nullptr, &module_info)
-        || !gui_init(nullptr, &module_info)) {
-            MessageBoxA(nullptr, "Virtual socket/GUI subsystem failed to initialize", nullptr, MB_OK | MB_ICONERROR);
+    if (!virtual_socket_init(nullptr, &module_info) || !gui_init(nullptr, &module_info)) {
+        spdlog::error("Could not initialize subsystems");
         return -1;
     }
+
+    spdlog::info("steamworks-c2c loaded successfully.");
 
     //virtual_socket_debug_init(nullptr);
 

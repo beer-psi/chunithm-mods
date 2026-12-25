@@ -1,15 +1,6 @@
 cmake_minimum_required(VERSION 3.27)
 project(steamworks_c2c VERSION 0.1.1 LANGUAGES CXX)
 
-# set(USE_ZLIB false)
-# FetchContent_Declare(
-#     ixwebsocket
-#     GIT_REPOSITORY "https://github.com/machinezone/IXWebSocket.git"
-#     GIT_TAG "3d9c87b546f2eb9ac42f4f5d213ea0f191181fe7" # v13.0.0
-# )
-# FetchContent_MakeAvailable(ixwebsocket)
-# target_compile_definitions(ixwebsocket PUBLIC -D_WINSOCKAPI_)
-
 add_library(steamworks INTERFACE)
 target_link_libraries(steamworks INTERFACE steam_api)
 target_link_directories(steamworks INTERFACE ../vendor/steamworks/lib)
@@ -33,6 +24,13 @@ add_library(imgui STATIC
 target_include_directories(
     imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 
+FetchContent_Declare(
+    spdlog
+    GIT_REPOSITORY "https://github.com/gabime/spdlog.git"
+    GIT_TAG "79524ddd08a4ec981b7fea76afd08ee05f83755d" # v1.17.0
+)
+FetchContent_MakeAvailable(spdlog)
+
 add_library(${PROJECT_NAME} SHARED
     src/dllmain.cpp
     src/gui.cpp
@@ -40,8 +38,9 @@ add_library(${PROJECT_NAME} SHARED
     src/iat-hook.cpp
     src/virtual-socket.cpp
     src/virtual-socket-debug.cpp)
+target_precompile_headers(${PROJECT_NAME} PRIVATE <spdlog/spdlog.h>)
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    safetyhook steamworks imgui ws2_32)
+    safetyhook steamworks imgui ws2_32 spdlog)
 target_include_directories(${PROJECT_NAME} PUBLIC ../vendor)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     "META_PROJECT_VERSION=\"${PROJECT_VERSION}\""
