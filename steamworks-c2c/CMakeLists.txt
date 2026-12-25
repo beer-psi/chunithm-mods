@@ -33,9 +33,10 @@ FetchContent_MakeAvailable(spdlog)
 
 add_library(${PROJECT_NAME} SHARED
     src/dllmain.cpp
-    src/gui.cpp
-    src/lobby-codes.cpp
+    src/chuni.cpp
     src/iat-hook.cpp
+    src/lobby-codes.cpp
+    src/gui.cpp
     src/virtual-socket.cpp
     src/virtual-socket-debug.cpp)
 target_precompile_headers(${PROJECT_NAME} PRIVATE <spdlog/spdlog.h>)

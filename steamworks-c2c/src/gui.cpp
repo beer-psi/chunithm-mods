@@ -8,17 +8,18 @@
 #include <imgui.h>
 #include <imgui_impl_dx9.h>
 #include <imgui_impl_win32.h>
-#include <ppp.h>
 #include <safetyhook.hpp>
 #include <steam/steam_api.h>
 #include <string>
 
-#include "game.h"
+#include "chuni.h"
 #include "iat-hook.h"
 #include "lobby-codes.h"
 #include "virtual-socket.h"
 
 #pragma comment(lib, "bcrypt.lib")
+
+using namespace chuni;
 
 class SteamGUICallbacks {
 public:
@@ -69,14 +70,6 @@ static HWND (WINAPI *orig_CreateWindowExA)(
 
 static LRESULT detour_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
-// Found these by going up the call chain for formatting national match holepunch packets
-// Find for string `"command":1` and go up call chain
-static auto find_GetRomVersionInfo = &ppp::any<"E8 r[?? ?? ?? ??] 8B C8 E8 ?? ?? ?? ?? 8D 4C 24 ?? 8B 00"_pattern>;
-static projSys::VersionInfo* (*GetRomVersionInfo)();
-
-static auto find_GetDataVersionInfo = &ppp::any<"E8 r[?? ?? ?? ??] 8B C8 E8 ?? ?? ?? ?? 8B 4C 24 ?? 50"_pattern>;
-static projSys::VersionInfo* (*GetDataVersionInfo)();
-
 static std::string FormatVersionInfo(projSys::VersionInfo* versionInfo);
 
 static void imgui_frame(IDirect3DDevice9* device);
@@ -124,17 +117,6 @@ bool gui_init(HMODULE module, MODULEINFO* modinfo) {
     iat_hook_table_apply(nullptr, "user32.dll", std::span(user32_hook_syms, _countof(user32_hook_syms)), IatApplyModeApply);
 
     g_SteamGUICallbacks = new SteamGUICallbacks();
-
-    const auto module_span = std::span<char const>((char*)modinfo->lpBaseOfDll, modinfo->SizeOfImage);
-    auto match_GetRomVersionInfo = find_GetRomVersionInfo(module_span, (uintptr_t)modinfo->lpBaseOfDll);
-    auto match_GetDataVersionInfo = find_GetDataVersionInfo(module_span, (uintptr_t)modinfo->lpBaseOfDll);
-
-    if (!match_GetRomVersionInfo || !match_GetDataVersionInfo) {
-        return false;
-    }
-
-    GetRomVersionInfo = (decltype(GetRomVersionInfo))std::get<1>(*match_GetRomVersionInfo);
-    GetDataVersionInfo = (decltype(GetDataVersionInfo))std::get<1>(*match_GetDataVersionInfo);
 
     return true;
 }

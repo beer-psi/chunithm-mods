@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <span>
 
 namespace msvc {
 namespace std {
@@ -20,6 +21,7 @@ namespace std {
 }; // namespace std
 }; // namespace msvc
 
+namespace chuni {
 namespace earth {
     struct StateMachineBase_data {
         uint8_t _padding[0x50];
@@ -90,3 +92,23 @@ namespace Party {
     static_assert(sizeof(RequestJoin) == 0xD8);
 }; // namespace Party
 }; // namespace projCollab
+
+inline uintptr_t hook_DispatchMessages_address = {};
+inline uintptr_t hook_IsDipSwitchOn_address = {};
+
+inline uintptr_t hook_projSys_AmKeychip_GetBroadcastAddress_address = {};
+inline uintptr_t hook_projSys_AmNetwork_GetAddress_address = {};
+
+// projCollab::Party::Host::HandleRequestJoin
+inline uintptr_t hook_Host_HandleRequestJoin_address = {};
+// projCollab::Party::Client::RecvStartRecruit
+inline uintptr_t hook_Client_RecvStartRecruit_groupIdCheck_address = {};
+// projCollab::Party::Client::RecvFinishRecruit
+inline uintptr_t hook_Client_RecvFinishRecruit_groupIdCheck_address = {};
+
+inline projSys::VersionInfo* (*GetRomVersionInfo)() = nullptr;
+inline projSys::VersionInfo* (*GetDataVersionInfo)() = nullptr;
+
+bool init(const std::span<const char> region);
+
+}; // namespace chuni

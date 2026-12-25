@@ -1,14 +1,12 @@
 #include "virtual-socket.h"
 
-#include <cassert>
-#include <cstdarg>
 #include <unordered_set>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winsock2.h>
 
-#include <steam/steam_api.h>
+#include <spdlog/spdlog.h>
 
 #include "iat-hook.h"
 
@@ -76,26 +74,10 @@ void virtual_socket_debug_dtor(HMODULE module) {
 
 static std::unordered_set<SOCKET> g_TrackedSockets;
 
-static void dprintfv(const char* fmt, va_list ap) {
-    char buf[1024];
-    vsnprintf_s(buf, sizeof(buf), fmt, ap);
-
-    OutputDebugStringA(buf);
-    return;
-}
-
-static void dprintf(const char* fmt, ...) {
-    va_list ap;
-
-    va_start(ap, fmt);
-    dprintfv(fmt, ap);
-    va_end(ap);
-}
-
 static SOCKET WSAAPI detour_socket(int af, int type, int protocol) {
     SOCKET s = orig_socket(af, type, protocol);
 
-    dprintf("detour_socket(%d, %d, %d) -> %p\n", af, type, protocol, s);
+    spdlog::trace("socket({}, {}, {}) -> 0x{:X}", af, type, protocol, s);
 
     return s;
 }
@@ -105,7 +87,7 @@ static int WSAAPI detour_closesocket(SOCKET s) {
     auto it = g_TrackedSockets.find(s);
 
     if (it != g_TrackedSockets.end()) {
-        dprintf("detour_closesocket(%p) -> %d\n", s, result);
+        spdlog::trace("closesocket(0x{:X}) -> {} {}", s, result, WSAGetLastError());
         g_TrackedSockets.erase(it);
     }
 
@@ -118,26 +100,26 @@ static int WSAAPI detour_select(int nfds, fd_set* readfds, fd_set* writefds, fd_
 
 static int WSAAPI detour_getpeername(SOCKET s, sockaddr* name, int* namelen) {
     int result = orig_getpeername(s, name, namelen);
-    u_long ip = ntohl(((sockaddr_in*)name)->sin_addr.s_addr);
+    sockaddr_in* sa = (sockaddr_in*)name;
+    u_long ip = ntohl(sa->sin_addr.s_addr);
 
     if (g_TrackedSockets.find(s) != g_TrackedSockets.end())
-        dprintf("detour_getpeername(%p) -> %d %d / %3i.%3i.%3i.%3i\n",
-            s,
-            result, WSAGetLastError(),
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+        spdlog::trace("getpeername(0x{:X}) -> {} {} / {}.{}.{}.{}:{}",
+            s, result, WSAGetLastError(),
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
 
     return result;
 }
 
 static int WSAAPI detour_getsockname(SOCKET s, sockaddr* name, int* namelen) {
     int result = orig_getsockname(s, name, namelen);
-    u_long ip = ntohl(((sockaddr_in*)name)->sin_addr.s_addr);
+    sockaddr_in* sa = (sockaddr_in*)name;
+    u_long ip = ntohl(sa->sin_addr.s_addr);
 
     if (g_TrackedSockets.find(s) != g_TrackedSockets.end())
-        dprintf("detour_getsockname(%p) -> %d %d / %3i.%3i.%3i.%3i\n",
-            s,
-            result, WSAGetLastError(),
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+        spdlog::trace("getsockname(0x{:X}) -> {} {} / {}.{}.{}.{}:{}",
+            s, result, WSAGetLastError(),
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
 
     return result;
 }
@@ -155,13 +137,13 @@ static int WSAAPI detour_bind(SOCKET s, const sockaddr* name, int namelen) {
     }
 
     if (log) {
-        u_long ip = ntohl(((sockaddr_in*)name)->sin_addr.s_addr);
+        sockaddr_in* sa = (sockaddr_in*)name;
+        u_long ip = ntohl(sa->sin_addr.s_addr);
 
-        dprintf("detour_bind(%p, %3i.%3i.%3i.%3i) -> %d %d\n",
+        spdlog::trace("bind(0x{:X}, {}.{}.{}.{}:{}) -> {} {}",
             s,
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF,
-            result,
-            WSAGetLastError());
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port),
+            result, WSAGetLastError());
     }
 
     return result;
@@ -172,7 +154,7 @@ static int WSAAPI detour_listen(SOCKET s, int backlog) {
     auto it = g_TrackedSockets.find(s);
 
     if (it != g_TrackedSockets.end())
-        dprintf("detour_listen(%p, %d) -> %d %d\n", s, backlog, result, WSAGetLastError());
+        spdlog::trace("listen(0x{:X}, {}) -> {} {}", s, backlog, result, WSAGetLastError());
 
     return result;
 }
@@ -191,9 +173,9 @@ static int WSAAPI detour_sendto(SOCKET s, const char* buf, int len, int flags, c
     if (log) {
         u_long ip = ntohl(sa->sin_addr.s_addr);
 
-        dprintf("detour_sendto(%p, %p, %d, %d, %3i.%3i.%3i.%3i) -> %d %d\n",
-            s, buf, len, flags,
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF,
+        spdlog::trace("sendto(0x{:X}, 0x{:X}, {}, {}, {}.{}.{}.{}:{}) -> {} {}",
+            s, (uintptr_t)buf, len, flags,
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port),
             result, WSAGetLastError()
         );
     }
@@ -215,9 +197,9 @@ static int WSAAPI detour_recvfrom(SOCKET s, char* buf, int len, int flags, socka
     if (log) {
         u_long ip = ntohl(sa->sin_addr.s_addr);
 
-        dprintf("detour_recvfrom(%p, %p, %d, %d, %3i.%3i.%3i.%3i) -> %d %d\n",
-            s, buf, len, flags,
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF,
+        spdlog::trace("recvfrom(0x{:X}, 0x{:X}, {}, {}, {}.{}.{}.{}:{}) -> {} {}",
+            s, (uintptr_t)buf, len, flags,
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port),
             result, WSAGetLastError()
         );
     }
@@ -239,9 +221,9 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
     if (log) {
         u_long ip = ntohl(sa->sin_addr.s_addr);
 
-        dprintf("detour_connect(%p, %3i.%3i.%3i.%3i) -> %d %d\n",
+        spdlog::trace("connect(0x{:X}, {}.{}.{}.{}:{}) -> {} {}",
             s,
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF,
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port),
             result, WSAGetLastError());
     }
 
@@ -250,14 +232,14 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
 
 static SOCKET WSAAPI detour_accept(SOCKET s, sockaddr* addr, int* addrlen) {
     SOCKET result = orig_accept(s, addr, addrlen);
-    u_long ip = ntohl(((sockaddr_in*)addr)->sin_addr.s_addr);
+    sockaddr_in* sa = (sockaddr_in*)addr;
+    u_long ip = ntohl(sa->sin_addr.s_addr);
 
     if (g_TrackedSockets.find(s) != g_TrackedSockets.end()) {
         g_TrackedSockets.emplace(result);
-        dprintf("detour_accept(%p) -> %p %d / %3i.%3i.%3i.%3i\n",
-            s,
-            result, WSAGetLastError(),
-            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+        spdlog::trace("accept(0x{:X}) -> 0x{:X} {} / {}.{}.{}.{}:{}",
+            s, result, WSAGetLastError(),
+            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
     }
 
     return result;
@@ -267,7 +249,7 @@ static int WSAAPI detour_send(SOCKET s, const char* buf, int len, int flags) {
     int result = orig_send(s, buf, len, flags);
 
     if (g_TrackedSockets.find(s) != g_TrackedSockets.end())
-        dprintf("detour_send(%p, %p, %d, %d) -> %d %d\n", s, buf, len, flags, result, WSAGetLastError());
+        spdlog::trace("send(0x{:X}, 0x{:X}, {}, {}) -> {} {}", s, (uintptr_t)buf, len, flags, result, WSAGetLastError());
 
     return result;
 }
@@ -276,7 +258,7 @@ static int WSAAPI detour_recv(SOCKET s, char* buf, int len, int flags) {
     int result = orig_recv(s, buf, len, flags);
 
     if (g_TrackedSockets.find(s) != g_TrackedSockets.end())
-        dprintf("detour_recv(%p, %p, %d, %d) -> %d %d\n", s, buf, len, flags, result, WSAGetLastError());
+        spdlog::trace("recv(0x{:X}, 0x{:X}, {}, {}) -> {} {}", s, (uintptr_t)buf, len, flags, result, WSAGetLastError());
 
     return result;
 }

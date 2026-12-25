@@ -33,13 +33,14 @@
 #undef min
 #undef max
 
-#include <ppp.h>
 #include <safetyhook.hpp>
 #include <spdlog/spdlog.h>
 #include <steam/steam_api.h>
 
-#include "game.h"
+#include "chuni.h"
 #include "iat-hook.h"
+
+using namespace chuni;
 
 static constexpr uint16_t C2C_PORT = 50200;
 static constexpr uint32_t BROADCAST_IP = (192u << 24) | (168u << 16) | (139u << 8) | 255u;
@@ -98,15 +99,8 @@ static VirtualSocket* find_virtual_socket_by_connection(HSteamNetConnection conn
 static VirtualSocket* find_virtual_socket_by_listen(HSteamListenSocket connection);
 static VirtualSocket* find_virtual_socket_by_peer(CSteamID peerID);
 
-// This is usually followed by an inet_addr call. projSys::AmNetwork::GetAddress function call
-// should also be close (same function even).
-static const auto find_projSys_AmKeychip_GetBroadcastAddress = &ppp::any<"E8 r[?? ?? ?? ??] 8B C8 83 79 ?? ?? 72"_pattern>;
 static msvc::std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self);
-static SafetyHookInline hook_projSys_AmKeychip_GetBroadcastAddress = {};
-
-static const auto find_projSys_AmNetwork_GetAddress = &ppp::any<"E8 r[?? ?? ?? ??] 3B F0 5E 74"_pattern>;
 static uint32_t __fastcall detour_projSys_AmNetwork_GetAddress(void* self);
-static SafetyHookInline hook_projSys_AmNetwork_GetAddress = {};
 
 static SOCKET WSAAPI detour_socket(int af, int type, int protocol);
 static int WSAAPI detour_closesocket(SOCKET s);
@@ -154,6 +148,9 @@ static iat_hook_symbol hook_syms[] = {
     HOOK_SYMBOL(recv, 16)
 };
 
+static SafetyHookInline hook_projSys_AmKeychip_GetBroadcastAddress = {};
+static SafetyHookInline hook_projSys_AmNetwork_GetAddress = {};
+
 bool virtual_socket_init(HMODULE module, MODULEINFO* modinfo) {
     SteamNetworkingUtils()->InitRelayNetworkAccess();
 
@@ -185,18 +182,12 @@ bool virtual_socket_init(HMODULE module, MODULEINFO* modinfo) {
         std::span(hook_syms, sizeof(hook_syms) / sizeof(iat_hook_symbol)),
         IatApplyModeApply);
 
-    const auto module_span = std::span<char const>((char*)modinfo->lpBaseOfDll, modinfo->SizeOfImage);
-    auto match_projSys_AmKeychip_GetBroadcastAddress = find_projSys_AmKeychip_GetBroadcastAddress(module_span, (uintptr_t)modinfo->lpBaseOfDll);
-    auto match_projSys_AmNetwork_GetAddress = find_projSys_AmNetwork_GetAddress(module_span, (uintptr_t)modinfo->lpBaseOfDll);
-
-    if (!match_projSys_AmKeychip_GetBroadcastAddress || !match_projSys_AmNetwork_GetAddress) {
-        return false;
-    }
-
-    hook_projSys_AmKeychip_GetBroadcastAddress =
-        safetyhook::create_inline(std::get<1>(*match_projSys_AmKeychip_GetBroadcastAddress), detour_projSys_AmKeychip_GetBroadcastAddress);
-    hook_projSys_AmNetwork_GetAddress =
-        safetyhook::create_inline(std::get<1>(*match_projSys_AmNetwork_GetAddress), detour_projSys_AmNetwork_GetAddress);
+    hook_projSys_AmKeychip_GetBroadcastAddress = safetyhook::create_inline(
+        hook_projSys_AmKeychip_GetBroadcastAddress_address,
+        detour_projSys_AmKeychip_GetBroadcastAddress);
+    hook_projSys_AmNetwork_GetAddress = safetyhook::create_inline(
+        hook_projSys_AmNetwork_GetAddress_address,
+        detour_projSys_AmNetwork_GetAddress);
 
     return true;
 }
