@@ -13,6 +13,7 @@
 #include <steam/steam_api.h>
 #include <string>
 
+#include "game.h"
 #include "iat-hook.h"
 #include "lobby-codes.h"
 #include "virtual-socket.h"
@@ -27,15 +28,6 @@ public:
 
     void OnLobbyCreated(LobbyCreated_t* pCallback, bool bIOFailure);
     CCallResult<SteamGUICallbacks, LobbyCreated_t> m_LobbyCreatedCallResult;
-};
-
-struct VersionInfo {
-    char Name[64];
-    uint8_t VerMajor;
-    uint8_t VerMinor;
-    uint8_t VerRelease;
-    // some other nonsense after this i don't particularly care about
-    uint8_t _padding[13];
 };
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -77,13 +69,15 @@ static HWND (WINAPI *orig_CreateWindowExA)(
 
 static LRESULT detour_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
+// Found these by going up the call chain for formatting national match holepunch packets
+// Find for string `"command":1` and go up call chain
 static auto find_GetRomVersionInfo = &ppp::any<"E8 r[?? ?? ?? ??] 8B C8 E8 ?? ?? ?? ?? 8D 4C 24 ?? 8B 00"_pattern>;
-static VersionInfo* (*GetRomVersionInfo)();
+static projSys::VersionInfo* (*GetRomVersionInfo)();
 
 static auto find_GetDataVersionInfo = &ppp::any<"E8 r[?? ?? ?? ??] 8B C8 E8 ?? ?? ?? ?? 8B 4C 24 ?? 50"_pattern>;
-static VersionInfo* (*GetDataVersionInfo)();
+static projSys::VersionInfo* (*GetDataVersionInfo)();
 
-static std::string FormatVersionInfo(VersionInfo* versionInfo);
+static std::string FormatVersionInfo(projSys::VersionInfo* versionInfo);
 
 static void imgui_frame(IDirect3DDevice9* device);
 static void draw_ui();
@@ -101,7 +95,6 @@ static HWND g_hwnd = nullptr;
 static WNDPROC orig_WndProc = nullptr;
 static bool g_show = false;
 
-static bool g_LobbyJoinable = false;
 static std::string g_CreateLobbyError = {};
 static std::string g_JoinLobbyError = {};
 static CSteamID g_LobbyIDToJoin = {};
@@ -172,6 +165,7 @@ static void draw_ui() {
     ImGui::Begin("Steamworks Cabinet-to-Cabinet Play | Insert", &g_show);
     ImGui::Text("Logged in as %s", sf->GetPersonaName());
 
+    bool lobbyJoinable = virtual_socket_is_lobby_joinable();
     CSteamID lobbyID = virtual_socket_get_lobby_id();
     static char lobbyIDToJoinString[32] = { 0 };
 
@@ -194,11 +188,13 @@ static void draw_ui() {
         if (owner == SteamUser()->GetSteamID()) {
             ImGui::Separator();
 
-            if (ImGui::Checkbox("Players can join", &g_LobbyJoinable)) {
-                smm->SetLobbyJoinable(lobbyID, g_LobbyJoinable);
+            ImGui::BeginDisabled(virtual_socket_is_tcp_active());
+            if (ImGui::Checkbox("Players can join", &lobbyJoinable)) {
+                virtual_socket_set_lobby_joinable(lobbyJoinable);
             }
+            ImGui::EndDisabled();
 
-            ImGui::TextWrapped("This should be disabled once you have everyone in the lobby, because someone joining in the middle of C2C can cause the virtual network to mess up due to IP addresses shuffling around.");
+            ImGui::TextWrapped("When cabinet-to-cabinet play starts, this is automatically disabled to prevent people joining and messing up virtual IP assignments.");
         }
 
         ImGui::Separator();
@@ -228,11 +224,13 @@ static void draw_ui() {
             ImGui::EndTable();
         }
 
+        ImGui::BeginDisabled(virtual_socket_is_tcp_active());
         if (ImGui::Button("Leave")) {
             smm->LeaveLobby(lobbyID);
             virtual_socket_leave_lobby();
             virtual_socket_update_members();
         }
+        ImGui::EndDisabled();
     } else {
         if (ImGui::Button("Create lobby")) {
             g_UIBusy = true;
@@ -383,10 +381,10 @@ void SteamGUICallbacks::OnLobbyCreated(LobbyCreated_t *pCallback, bool bIOFailur
     smm->SetLobbyData(steamIDLobby, "rom_version", FormatVersionInfo(GetRomVersionInfo()).data());
     smm->SetLobbyData(steamIDLobby, "data_version", FormatVersionInfo(GetDataVersionInfo()).data());
     smm->SetLobbyJoinable(steamIDLobby, true);
-    g_LobbyJoinable = true;
+    virtual_socket_set_lobby_joinable(true);
 }
 
-static std::string FormatVersionInfo(VersionInfo* versionInfo) {
+static std::string FormatVersionInfo(projSys::VersionInfo* versionInfo) {
     return std::format("{}.{:02}.{:02}",
         versionInfo->VerMajor, versionInfo->VerMinor, versionInfo->VerRelease);
 }

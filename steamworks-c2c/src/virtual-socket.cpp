@@ -22,6 +22,7 @@
  * to virtualize.
  */
 #include "virtual-socket.h"
+#include "steam/isteammatchmaking.h"
 
 #include <algorithm>
 #include <cassert>
@@ -37,6 +38,7 @@
 #include <spdlog/spdlog.h>
 #include <steam/steam_api.h>
 
+#include "game.h"
 #include "iat-hook.h"
 
 static constexpr uint16_t C2C_PORT = 50200;
@@ -84,6 +86,9 @@ static std::deque<VirtualMessage> g_UdpRecvMessages;
 static std::vector<std::pair<CSteamID, uint32_t>> g_Peers;
 static uint32_t g_SelfVirtualIP = 0;
 static CSteamID g_LobbyID;
+static bool g_LobbyJoinable = false;
+
+static bool g_AnyTcpConnectionsActive = false;
 
 static uint32_t virtual_ip_from_steam_id(CSteamID id);
 static CSteamID steam_id_from_virtual_ip(uint32_t ip);
@@ -93,8 +98,10 @@ static VirtualSocket* find_virtual_socket_by_connection(HSteamNetConnection conn
 static VirtualSocket* find_virtual_socket_by_listen(HSteamListenSocket connection);
 static VirtualSocket* find_virtual_socket_by_peer(CSteamID peerID);
 
+// This is usually followed by an inet_addr call. projSys::AmNetwork::GetAddress function call
+// should also be close (same function even).
 static const auto find_projSys_AmKeychip_GetBroadcastAddress = &ppp::any<"E8 r[?? ?? ?? ??] 8B C8 83 79 ?? ?? 72"_pattern>;
-static std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self);
+static msvc::std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self);
 static SafetyHookInline hook_projSys_AmKeychip_GetBroadcastAddress = {};
 
 static const auto find_projSys_AmNetwork_GetAddress = &ppp::any<"E8 r[?? ?? ?? ??] 3B F0 5E 74"_pattern>;
@@ -305,8 +312,33 @@ CSteamID virtual_socket_get_lobby_id() {
     return g_LobbyID;
 }
 
+bool virtual_socket_is_lobby_joinable() {
+    return g_LobbyJoinable;
+}
+
+void virtual_socket_set_lobby_joinable(bool joinable) {
+    g_LobbyJoinable = joinable;
+
+    if (!g_LobbyID.IsValid()) {
+        return;
+    }
+
+    ISteamMatchmaking* smm = SteamMatchmaking();
+    CSteamID host = smm->GetLobbyOwner(g_LobbyID);
+
+    if (host != SteamUser()->GetSteamID()) {
+        return;
+    }
+
+    smm->SetLobbyJoinable(g_LobbyID, joinable);
+}
+
 void virtual_socket_leave_lobby() {
     g_LobbyID.Clear();
+}
+
+bool virtual_socket_is_tcp_active() {
+    return g_AnyTcpConnectionsActive;
 }
 
 void SteamCallbacks::OnLobbyEnter(LobbyEnter_t *pParam) {
@@ -531,9 +563,13 @@ static VirtualSocket* find_virtual_socket_by_peer(CSteamID peerID) {
     return nullptr;
 }
 
-static std::string g_BroadcastAddress = "192.168.139.255";
+static msvc::std::string g_BroadcastAddress = {
+    .data = { .data = "192.168.139.255" },
+    .length = 15,
+    .capacity = 15,
+};
 
-static std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self) {
+static msvc::std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self) {
     return &g_BroadcastAddress;
 }
 
@@ -594,6 +630,9 @@ static int WSAAPI detour_closesocket(SOCKET s) {
     }
 
     g_VirtualSockets.erase(it);
+    g_AnyTcpConnectionsActive = std::find_if(g_VirtualSockets.begin(), g_VirtualSockets.end(), [](auto& v) {
+        return v.second.kind == VirtualSocket::Kind::Tcp;
+    }) != g_VirtualSockets.end();
 
     return orig_closesocket(s);
 }
@@ -980,6 +1019,9 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
             WSASetLastError(WSAENETUNREACH);
             return SOCKET_ERROR;
         }
+
+        g_AnyTcpConnectionsActive = true;
+        virtual_socket_set_lobby_joinable(false);
 
         SteamNetworkingIdentity ident;
         ident.SetSteamID(id);
