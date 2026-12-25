@@ -166,10 +166,9 @@ static void draw_ui() {
     ImGui::Text("Logged in as %s", sf->GetPersonaName());
 
     bool lobbyJoinable = virtual_socket_is_lobby_joinable();
+    bool isTcpActive = virtual_socket_is_tcp_active();
     CSteamID lobbyID = virtual_socket_get_lobby_id();
     static char lobbyIDToJoinString[32] = { 0 };
-
-    ImGui::BeginDisabled(g_UIBusy);
 
     if (lobbyID.IsValid()) {
         CSteamID owner = smm->GetLobbyOwner(lobbyID);
@@ -185,10 +184,15 @@ static void draw_ui() {
         ImGui::Text("Game version: %s", smm->GetLobbyData(lobbyID, "rom_version"));
         ImGui::Text("Data version: %s", smm->GetLobbyData(lobbyID, "data_version"));
 
+        if (isTcpActive) {
+            ImGui::Separator();
+            ImGui::TextWrapped("Please exit cabinet-to-cabinet play before changing settings or leaving the lobby.");
+        }
+
         if (owner == SteamUser()->GetSteamID()) {
             ImGui::Separator();
 
-            ImGui::BeginDisabled(virtual_socket_is_tcp_active());
+            ImGui::BeginDisabled(g_UIBusy || isTcpActive);
             if (ImGui::Checkbox("Players can join", &lobbyJoinable)) {
                 virtual_socket_set_lobby_joinable(lobbyJoinable);
             }
@@ -224,7 +228,7 @@ static void draw_ui() {
             ImGui::EndTable();
         }
 
-        ImGui::BeginDisabled(virtual_socket_is_tcp_active());
+        ImGui::BeginDisabled(g_UIBusy || isTcpActive);
         if (ImGui::Button("Leave")) {
             smm->LeaveLobby(lobbyID);
             virtual_socket_leave_lobby();
@@ -232,6 +236,13 @@ static void draw_ui() {
         }
         ImGui::EndDisabled();
     } else {
+        if (isTcpActive) {
+            ImGui::TextWrapped("Please exit cabinet-to-cabinet play before creating or joining a lobby.");
+            ImGui::Separator();
+        }
+
+        ImGui::BeginDisabled(g_UIBusy || isTcpActive);
+
         if (ImGui::Button("Create lobby")) {
             g_UIBusy = true;
             g_CreateLobbyError.clear();
@@ -242,6 +253,7 @@ static void draw_ui() {
                 &SteamGUICallbacks::OnLobbyCreated
             );
         }
+
         if (g_CreateLobbyError.size() > 0) {
             ImGui::SameLine();
             ImGui::Text("%s", g_CreateLobbyError.data());
@@ -277,9 +289,9 @@ static void draw_ui() {
         if (g_JoinLobbyError.size() > 0) {
             ImGui::Text("%s", g_JoinLobbyError.data());
         }
+        ImGui::EndDisabled();
     }
 
-    ImGui::EndDisabled();
     ImGui::End();
 }
 
