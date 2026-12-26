@@ -73,7 +73,6 @@ struct VirtualSocket {
 
 class SteamCallbacks {
 private:
-    STEAM_CALLBACK(SteamCallbacks, OnLobbyEnter, LobbyEnter_t);
     STEAM_CALLBACK(SteamCallbacks, OnLobbyChatUpdate, LobbyChatUpdate_t);
     STEAM_CALLBACK(SteamCallbacks, OnLobbyChatMessage, LobbyChatMsg_t);
     STEAM_CALLBACK(SteamCallbacks, OnNetConnectionStatusChanged, SteamNetConnectionStatusChangedCallback_t);
@@ -324,22 +323,17 @@ void virtual_socket_set_lobby_joinable(bool joinable) {
     smm->SetLobbyJoinable(g_LobbyID, joinable);
 }
 
+void virtual_socket_join_lobby(CSteamID lobbyID) {
+    g_LobbyID = lobbyID;
+    virtual_socket_update_members();
+}
+
 void virtual_socket_leave_lobby() {
     g_LobbyID.Clear();
 }
 
 bool virtual_socket_is_tcp_active() {
     return g_AnyTcpConnectionsActive;
-}
-
-void SteamCallbacks::OnLobbyEnter(LobbyEnter_t *pParam) {
-    if (pParam->m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess) {
-        // todo logging
-        return;
-    }
-
-    g_LobbyID.SetFromUint64(pParam->m_ulSteamIDLobby);
-    virtual_socket_update_members();
 }
 
 void SteamCallbacks::OnLobbyChatUpdate(LobbyChatUpdate_t *pParam) {

@@ -13,6 +13,7 @@
 #include <string>
 
 #include "chuni.h"
+#include "config.h"
 #include "iat-hook.h"
 #include "lobby-codes.h"
 #include "virtual-socket.h"
@@ -32,6 +33,7 @@ public:
 };
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+extern ImGuiKey ImGui_ImplWin32_KeyEventToImGuiKey(WPARAM wParam, LPARAM lParam);
 
 static HRESULT __cdecl detour_cgD3D9SetDevice(IDirect3DDevice9* pDevice);
 static HRESULT (__cdecl *orig_cgD3D9SetDevice)(IDirect3DDevice9* pDevice);
@@ -86,8 +88,10 @@ static bool g_ImGui_DX9_inited = false;
 static bool g_ImGui_Win32_inited = false;
 static HWND g_hwnd = nullptr;
 static WNDPROC orig_WndProc = nullptr;
-static bool g_show = false;
+static bool g_ShowOverlay = false;
+static bool g_OverlayKeyHeld = false;
 
+static std::string g_WindowTitle = {};
 static std::string g_CreateLobbyError = {};
 static std::string g_JoinLobbyError = {};
 static CSteamID g_LobbyIDToJoin = {};
@@ -118,6 +122,11 @@ bool gui_init(HMODULE module, MODULEINFO* modinfo) {
 
     g_SteamGUICallbacks = new SteamGUICallbacks();
 
+    g_WindowTitle = std::format(
+        "Steamworks Cabinet-to-Cabinet Play | {}",
+        ImGui::GetKeyName(ImGui_ImplWin32_KeyEventToImGuiKey(config::vk_overlay, 0))
+    );
+
     return true;
 }
 
@@ -144,13 +153,13 @@ static void draw_ui() {
     ISteamMatchmaking* smm = SteamMatchmaking();
 
     ImGui::SetNextWindowSize(ImVec2(460, 420), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Steamworks Cabinet-to-Cabinet Play | Insert", &g_show);
+    ImGui::Begin(g_WindowTitle.data(), &g_ShowOverlay);
     ImGui::Text("Logged in as %s", sf->GetPersonaName());
 
     bool lobbyJoinable = virtual_socket_is_lobby_joinable();
     bool isTcpActive = virtual_socket_is_tcp_active();
     CSteamID lobbyID = virtual_socket_get_lobby_id();
-    static char lobbyIDToJoinString[32] = { 0 };
+    static char lobbyIDToJoinString[16] = { 0 };
 
     if (lobbyID.IsValid()) {
         CSteamID owner = smm->GetLobbyOwner(lobbyID);
@@ -243,19 +252,24 @@ static void draw_ui() {
 
         ImGui::Separator();
 
-        ImGui::InputText("Lobby ID", lobbyIDToJoinString, sizeof(lobbyIDToJoinString), ImGuiInputTextFlags_CallbackCharFilter, [](ImGuiInputTextCallbackData* data) {
-            if (data->EventChar < 128) {
-                data->EventChar = toupper(data->EventChar);
+        ImGui::InputText(
+            "Lobby ID",
+            lobbyIDToJoinString,
+            sizeof(lobbyIDToJoinString),
+            ImGuiInputTextFlags_CallbackCharFilter,
+            [](ImGuiInputTextCallbackData* data) {
+                if (data->EventChar < 128) {
+                    data->EventChar = toupper(data->EventChar);
 
-                for (int i = 0; i < LobbyCodeCharsetCount; i++) {
-                    if (LobbyCodeCharset[i] == data->EventChar) {
-                        return 0;
+                    for (int i = 0; i < LobbyCodeCharsetCount; i++) {
+                        if (LobbyCodeCharset[i] == data->EventChar) {
+                            return 0;
+                        }
                     }
                 }
-            }
 
-            return 1;
-        });
+                return 1;
+            });
         ImGui::SameLine();
         if (ImGui::Button("Join lobby")) {
             g_UIBusy = true;
@@ -298,23 +312,37 @@ void SteamGUICallbacks::OnLobbyDataUpdate(LobbyDataUpdate_t *pParam) {
         return;
     }
 
-    const char* lobbyRomVersion = smm->GetLobbyData(lobbyID, "rom_version");
-    std::string romVersion = FormatVersionInfo(GetRomVersionInfo());
+    spdlog::debug("attempting to retrieve rom/data version");
 
-    if (strcmp(lobbyRomVersion, romVersion.data()) != 0) {
-        g_JoinLobbyError = std::format("This lobby is on a different game version (lobby: {}, yours: {})", lobbyRomVersion, romVersion);
+    projSys::VersionInfo* romVersion = GetRomVersionInfo();
+    projSys::VersionInfo* dataVersion = GetDataVersionInfo();
+
+    spdlog::debug("GetRomVersionInfo()=0x{:X}, GetDataVersionInfo()=0x{:X}",
+        (uintptr_t)romVersion, (uintptr_t)dataVersion);
+
+    spdlog::debug("checking rom version against lobby's rom version");
+
+    const char* lobbyRomVersion = smm->GetLobbyData(lobbyID, "rom_version");
+    std::string romVersionString = FormatVersionInfo(romVersion);
+
+    if (strcmp(lobbyRomVersion, romVersionString.data()) != 0) {
+        g_JoinLobbyError = std::format("This lobby is on a different game version (lobby: {}, yours: {})", lobbyRomVersion, romVersionString);
         g_UIBusy = false;
         return;
     }
+
+    spdlog::debug("checking data version against data's rom version");
 
     const char* lobbyDataVersion = smm->GetLobbyData(lobbyID, "data_version");
-    std::string dataVersion = FormatVersionInfo(GetDataVersionInfo());
+    std::string dataVersionString = FormatVersionInfo(dataVersion);
 
-    if (strcmp(lobbyDataVersion, dataVersion.data()) != 0) {
-        g_JoinLobbyError = std::format("This lobby is on a different data version (lobby: {}, yours: {})", lobbyDataVersion, dataVersion);
+    if (strcmp(lobbyDataVersion, dataVersionString.data()) != 0) {
+        g_JoinLobbyError = std::format("This lobby is on a different data version (lobby: {}, yours: {})", lobbyDataVersion, dataVersionString);
         g_UIBusy = false;
         return;
     }
+
+    spdlog::debug("joining lobby {}", lobbyID.ConvertToUint64());
 
     smm->JoinLobby(lobbyID);
 }
@@ -325,6 +353,7 @@ void SteamGUICallbacks::OnLobbyEnter(LobbyEnter_t *pParam) {
     switch (pParam->m_EChatRoomEnterResponse) {
     case k_EChatRoomEnterResponseSuccess:
         g_JoinLobbyError.clear();
+        virtual_socket_join_lobby(CSteamID(pParam->m_ulSteamIDLobby));
         break;
     case k_EChatRoomEnterResponseDoesntExist:
         g_JoinLobbyError.assign("The lobby you were trying to join no longer exists.");
@@ -363,18 +392,28 @@ void SteamGUICallbacks::OnLobbyCreated(LobbyCreated_t *pCallback, bool bIOFailur
         return;
     }
 
-    if (bIOFailure || pCallback->m_eResult != k_EResultOK) {
-        return;
-    }
+    spdlog::debug("attempting to retrieve rom/data version");
+
+    projSys::VersionInfo* romVersion = GetRomVersionInfo();
+    projSys::VersionInfo* dataVersion = GetDataVersionInfo();
+
+    spdlog::debug("GetRomVersionInfo()=0x{:X}, GetDataVersionInfo()=0x{:X}",
+        (uintptr_t)romVersion, (uintptr_t)dataVersion);
+
+    spdlog::debug("created lobby {}, setting lobby data", pCallback->m_ulSteamIDLobby);
 
     ISteamMatchmaking* smm = SteamMatchmaking();
     CSteamID steamIDLobby;
     steamIDLobby.SetFromUint64(pCallback->m_ulSteamIDLobby);
 
     smm->SetLobbyData(steamIDLobby, "mod", "steamworks-c2c");
-    smm->SetLobbyData(steamIDLobby, "rom_version", FormatVersionInfo(GetRomVersionInfo()).data());
-    smm->SetLobbyData(steamIDLobby, "data_version", FormatVersionInfo(GetDataVersionInfo()).data());
+    smm->SetLobbyData(steamIDLobby, "rom_version", FormatVersionInfo(romVersion).data());
+    smm->SetLobbyData(steamIDLobby, "data_version", FormatVersionInfo(dataVersion).data());
     smm->SetLobbyJoinable(steamIDLobby, true);
+
+    spdlog::debug("lobby data set, notifying virtual socket subsystem");
+
+    virtual_socket_join_lobby(steamIDLobby);
     virtual_socket_set_lobby_joinable(true);
 }
 
@@ -436,13 +475,15 @@ static HRESULT __stdcall detour_IDirect3D9Device_Reset(IDirect3DDevice9* self, D
 }
 
 static LRESULT detour_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam) && g_show) {
+    if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam) && g_ShowOverlay) {
         return 1;
     }
 
-    if (GetAsyncKeyState(VK_INSERT) < 0) {
-        g_show = !g_show;
+    bool held = GetAsyncKeyState(config::vk_overlay) < 0;
+    if (held && !g_OverlayKeyHeld) {
+        g_ShowOverlay = !g_ShowOverlay;
     }
+    g_OverlayKeyHeld = held;
 
     return CallWindowProcW(orig_WndProc, hWnd, uMsg, wParam, lParam);
 }
@@ -468,7 +509,7 @@ static void imgui_frame(IDirect3DDevice9* device) {
         g_ImGui_Win32_inited = true;
     }
 
-    if (!g_show || !g_ImGui_Win32_inited || !g_ImGui_DX9_inited) {
+    if (!g_ShowOverlay || !g_ImGui_Win32_inited || !g_ImGui_DX9_inited) {
         return;
     }
 

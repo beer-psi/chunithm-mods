@@ -16,6 +16,7 @@
 #include <steam/steam_api.h>
 
 #include "chuni.h"
+#include "config.h"
 #include "gui.h"
 #include "virtual-socket.h"
 #include "virtual-socket-debug.h"
@@ -89,6 +90,7 @@ DWORD WINAPI load_mod(void* handle) {
 #endif
 
     spdlog::info("steamworks-c2c v{}", META_PROJECT_VERSION);
+    config::init();
 
     // TODO: Should not fail if there is another mod that started SteamAPI before us
     SteamErrMsg steamErrMsg;

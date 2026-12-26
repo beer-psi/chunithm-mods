@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(steamworks_c2c VERSION 0.1.1 LANGUAGES CXX)
+project(steamworks_c2c VERSION 0.1.2 LANGUAGES CXX)
 
 add_library(steamworks INTERFACE)
 target_link_libraries(steamworks INTERFACE steam_api)
@@ -33,6 +33,7 @@ FetchContent_MakeAvailable(spdlog)
 
 add_library(${PROJECT_NAME} SHARED
     src/dllmain.cpp
+    src/config.cpp
     src/chuni.cpp
     src/iat-hook.cpp
     src/lobby-codes.cpp
