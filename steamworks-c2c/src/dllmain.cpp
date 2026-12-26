@@ -1,4 +1,6 @@
 #include "spdlog/common.h"
+#include "spdlog/logger.h"
+#include <memory>
 #include <span>
 
 #define WIN32_LEAN_AND_MEAN
@@ -12,6 +14,7 @@
 #include <safetyhook.hpp>
 #include <spdlog/spdlog.h>
 #include <spdlog/cfg/env.h>
+#include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/msvc_sink.h>
 #include <steam/steam_api.h>
 
@@ -73,14 +76,26 @@ void detour_Client_RecvRecruit_skipGroupIdCheck(SafetyHookContext& ctx) {
     ctx.eflags |= (1 << 6); // Set ZF=1 so the jump is not taken
 }
 
-DWORD WINAPI load_mod(void* handle) {
-    if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
-        WaitForSingleObject(handle, 1000);
-        CloseHandle(handle);
+DWORD WINAPI load_mod(HINSTANCE hinstDLL, void* thread_handle) {
+    if (thread_handle != nullptr && thread_handle != INVALID_HANDLE_VALUE) {
+        WaitForSingleObject(thread_handle, 1000);
+        CloseHandle(thread_handle);
     }
 
-    spdlog::set_default_logger(
-        spdlog::create<spdlog::sinks::msvc_sink_mt>("steamworks-c2c"));
+    config::init();
+
+    auto msvc_sink = std::make_shared<spdlog::sinks::msvc_sink_mt>(false);
+    auto logger = std::make_shared<spdlog::logger>("steamworks-c2c", msvc_sink);
+
+    if (config::logfile.size() > 0) {
+        logger->sinks().push_back(
+            std::move(
+                std::make_shared<spdlog::sinks::basic_file_sink_mt>(config::logfile, true)));
+    }
+
+    logger->set_pattern("%Y-%m-%d %H:%M:%S %-5l [%n] %v");
+
+    spdlog::set_default_logger(logger);
 
 #ifdef NDEBUG
     // SPDLOG_LEVEL=steamworks-c2c=debug
@@ -89,15 +104,8 @@ DWORD WINAPI load_mod(void* handle) {
     spdlog::set_level(spdlog::level::trace);
 #endif
 
-    spdlog::info("steamworks-c2c v{}", META_PROJECT_VERSION);
-    config::init();
-
-    // TODO: Should not fail if there is another mod that started SteamAPI before us
-    SteamErrMsg steamErrMsg;
-    if (SteamAPI_InitEx(&steamErrMsg) != k_ESteamAPIInitResult_OK) {
-        spdlog::error("Failed to initialize Steam API: {}", steamErrMsg);
-        return -1;
-    }
+    spdlog::info("steamworks-c2c v{} ({}, {}) loaded at 0x{:08X}",
+        META_PROJECT_VERSION, __DATE__, __TIME__, (uintptr_t)hinstDLL);
 
     MODULEINFO module_info;
     if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleA(nullptr), &module_info, sizeof(MODULEINFO))) {
@@ -105,9 +113,37 @@ DWORD WINAPI load_mod(void* handle) {
         return -1;
     }
 
+    if (spdlog::get_level() <= spdlog::level::debug) {
+        uint32_t time_date_stamp = 0;
+        uint32_t address_of_entry_point = 0;
+        PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)module_info.lpBaseOfDll;
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
+            PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((uintptr_t)module_info.lpBaseOfDll + dos->e_lfanew);
+
+            if (nt->Signature == IMAGE_NT_SIGNATURE) {
+                time_date_stamp = nt->FileHeader.TimeDateStamp;
+                address_of_entry_point = nt->OptionalHeader.AddressOfEntryPoint;
+            } else {
+                spdlog::warn("Game executable has invalid NT headers?");
+            }
+        } else {
+            spdlog::warn("Game executable has invalid DOS header?");
+        }
+
+        spdlog::debug("Initializing addresses for TimeDateStamp=0x{:08X} AddressOfEntryPoint=0x{:08X}",
+            time_date_stamp, address_of_entry_point);
+    }
+
     const auto chusanAppRegion = std::span<char const>(
         (char*)module_info.lpBaseOfDll, module_info.SizeOfImage);
     if (!chuni::init(chusanAppRegion)) {
+        return -1;
+    }
+
+    // TODO: Should not fail if there is another mod that started SteamAPI before us
+    SteamErrMsg steamErrMsg;
+    if (SteamAPI_InitEx(&steamErrMsg) != k_ESteamAPIInitResult_OK) {
+        spdlog::error("Failed to initialize Steam API: {}", steamErrMsg);
         return -1;
     }
 
@@ -123,6 +159,8 @@ DWORD WINAPI load_mod(void* handle) {
     hook_Client_RecvFinishRecruit_groupIdCheck = safetyhook::create_mid(
         hook_Client_RecvFinishRecruit_groupIdCheck_address,
         detour_Client_RecvRecruit_skipGroupIdCheck);
+
+    spdlog::debug("enabling hooks");
 
     if (!virtual_socket_init(nullptr, &module_info) || !gui_init(nullptr, &module_info)) {
         spdlog::error("Could not initialize subsystems");
@@ -161,16 +199,17 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {
 
     DisableThreadLibraryCalls(hinstDLL);
 
-    HANDLE currentThread = nullptr;
+    HANDLE current_thread = nullptr;
     BOOL result = DuplicateHandle(
         GetCurrentProcess(), GetCurrentThread(),
-        GetCurrentProcess(), &currentThread,
+        GetCurrentProcess(), &current_thread,
         SYNCHRONIZE, FALSE, 0);
 
     if (result) {
-        CreateThread(NULL, 0, load_mod, currentThread, 0, NULL);
+        std::thread t(load_mod, hinstDLL, current_thread);
+        t.detach();
     } else {
-        load_mod(nullptr);
+        load_mod(hinstDLL, nullptr);
     }
 
     return TRUE;
