@@ -1,5 +1,7 @@
 #include "iat-hook.h"
 
+#include <spdlog/spdlog.h>
+
 void iat_hook_table_apply(
     HMODULE target,
     const std::string& depname,
@@ -30,6 +32,7 @@ void iat_hook_table_apply(
 
     for (const iat_hook_symbol& sym : syms) {
         PIMAGE_IMPORT_DESCRIPTOR importDescriptor = (PIMAGE_IMPORT_DESCRIPTOR)((uintptr_t)target + importDir->VirtualAddress);
+        bool symbolFound = false;
 
         for (; importDescriptor->Name != 0; importDescriptor++) {
             const char* importName = (const char*)((uintptr_t)target + importDescriptor->Name);
@@ -58,21 +61,33 @@ void iat_hook_table_apply(
                     continue;
                 }
 
+                symbolFound = true;
                 ULONG oldProtect = 0;
                 if (!VirtualProtect(&firstThunk->u1.Function, sizeof(void*), PAGE_READWRITE, &oldProtect)) {
-                    continue;
+                    spdlog::error("could not make the function pointer writable: depname={} name={} ordinal={} errno={}",
+                        depname, sym.name, sym.ordinal, GetLastError());
+                    break;
                 }
 
                 if (mode == IatApplyModeApply) {
-                    *sym.link = (void*)firstThunk->u1.Function;
-                    firstThunk->u1.Function = (decltype(firstThunk->u1.Function))sym.patch;
+                    *sym.link = _InterlockedExchangePointer((void**)&firstThunk->u1.Function, sym.patch);
                 } else if (*sym.link != nullptr) {
-                    firstThunk->u1.Function = (decltype(firstThunk->u1.Function))*sym.link;
+                    _InterlockedExchangePointer((void**)&firstThunk->u1.Function, *sym.link);
                     *sym.link = nullptr;
                 }
 
                 VirtualProtect(&firstThunk->u1.Function, sizeof(void*), oldProtect, &oldProtect);
+                break;
             }
+
+            if (symbolFound) {
+                break;
+            }
+        }
+
+        if (!symbolFound) {
+            spdlog::error("could not find iat entry for patching: depname={} name={} ordinal={}",
+                depname, sym.name, sym.ordinal);
         }
     }
 

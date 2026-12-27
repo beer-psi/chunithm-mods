@@ -8,9 +8,6 @@ using namespace chuni;
 // Find DispatchMessageA import -> follow the only usage
 constexpr auto find_DispatchMessages = &ppp::any<"o[83] EC ?? 53 56 8B 35 ?? ?? ?? ?? 8D 44 24 ?? 6A"_pattern>;
 
-// Find string "isDipSwitchOn" (amdaemon exception) -> follow up call chain
-constexpr auto find_IsDipSwitchOn = &ppp::any<"E8 r[?? ?? ?? ??] 84 C0 75 ?? 8B 3D"_pattern>;
-
 // Find string "requestJoin refused because"
 constexpr auto find_Host_HandleRequestJoin = &ppp::any<"o[51] 53 8B D9 8D 4C 24 ?? 51"_pattern>;
 
@@ -20,6 +17,9 @@ constexpr auto find_Client_RecvStartRecruit_groupIdCheck = &ppp::any<"o[75] ?? 8
 
 // Similar to above, but projCollab::Party::FinishRecruit
 constexpr auto find_Client_RecvFinishRecruit_groupIdCheck = &ppp::any<"o[75] ?? 8B 06 8D 4D ?? 51 8B CE FF 90"_pattern>;
+
+// Search for the string "Connect failed Time Out"
+constexpr auto find_Client_State_Connect_updateFunc_timeoutCheck = &ppp::any<"o[76] ?? 6A ?? 68 ?? ?? ?? ?? 8D 8E"_pattern>;
 
 // This is usually followed by an inet_addr call. projSys::AmNetwork::GetAddress function call
 // should also be close (same function even).
@@ -43,10 +43,10 @@ bool chuni::init(const std::span<const char> region) {
 }
 
     FIND_MATCH("message queue dispatch function", find_DispatchMessages, hook_DispatchMessages_address);
-    FIND_MATCH("IsDipSwitchOn wrapper function", find_IsDipSwitchOn, hook_IsDipSwitchOn_address);
     FIND_MATCH("projCollab::Party::Host::HandleRequestJoin", find_Host_HandleRequestJoin, hook_Host_HandleRequestJoin_address);
     FIND_MATCH("projCollab::Party::Client::RecvStartRecruit group ID check", find_Client_RecvStartRecruit_groupIdCheck, hook_Client_RecvStartRecruit_groupIdCheck_address);
     FIND_MATCH("projCollab::Party::Client::RecvFinishRecruit group ID check", find_Client_RecvFinishRecruit_groupIdCheck, hook_Client_RecvFinishRecruit_groupIdCheck_address);
+    FIND_MATCH("projCollab::Party::Client::State_Connect_updateFunc timeout check", find_Client_State_Connect_updateFunc_timeoutCheck, hook_Client_State_Connect_updateFunc_timeoutCheck_address);
     FIND_MATCH("projSys::AmKeychip::GetBroadcastAddress", find_projSys_AmKeychip_GetBroadcastAddress, hook_projSys_AmKeychip_GetBroadcastAddress_address);
     FIND_MATCH("projSys::AmNetwork::GetAddress", find_projSys_AmNetwork_GetAddress, hook_projSys_AmNetwork_GetAddress_address);
     FIND_MATCH("GetRomVersionInfo", find_GetRomVersionInfo, GetRomVersionInfo);

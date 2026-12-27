@@ -25,6 +25,11 @@ void config::init() {
         "overlay",
         VK_INSERT,
         config_path.data());
+    connect_timeout = GetPrivateProfileIntA(
+        "steamworks",
+        "connect_timeout",
+        10,
+        config_path.data());
 
     logfile.resize(32, L'\0');
     while (true) {

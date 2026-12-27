@@ -94,7 +94,6 @@ namespace Party {
 }; // namespace projCollab
 
 inline uintptr_t hook_DispatchMessages_address = {};
-inline uintptr_t hook_IsDipSwitchOn_address = {};
 
 inline uintptr_t hook_projSys_AmKeychip_GetBroadcastAddress_address = {};
 inline uintptr_t hook_projSys_AmNetwork_GetAddress_address = {};
@@ -105,6 +104,8 @@ inline uintptr_t hook_Host_HandleRequestJoin_address = {};
 inline uintptr_t hook_Client_RecvStartRecruit_groupIdCheck_address = {};
 // projCollab::Party::Client::RecvFinishRecruit
 inline uintptr_t hook_Client_RecvFinishRecruit_groupIdCheck_address = {};
+
+inline uintptr_t hook_Client_State_Connect_updateFunc_timeoutCheck_address = {};
 
 inline projSys::VersionInfo* (*GetRomVersionInfo)() = nullptr;
 inline projSys::VersionInfo* (*GetDataVersionInfo)() = nullptr;

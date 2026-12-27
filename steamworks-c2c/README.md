@@ -38,6 +38,11 @@ overlay=0x2D
 
 ; Additionally log to this file. By default, only logs to segatools console.
 logfile=
+
+; Time in seconds to wait when connecting to a cabinet-to-cabinet session.
+; The game defaults to 1 second, which can cause issues when doing matches
+; over long distances. The mod bumps this up to 10s by default.
+connect_timeout=10
 ```
 
 ## Troubleshooting

@@ -27,7 +27,6 @@
 using namespace chuni;
 
 void detour_DispatchMessages();
-bool __stdcall detour_IsDipSwitchOn(unsigned int index);
 int __fastcall detour_Host_HandleRequestJoin(
     projCollab::Party::Host* self,
     void* edx,
@@ -37,22 +36,15 @@ int __fastcall detour_Host_HandleRequestJoin(
 void detour_Client_RecvRecruit_skipGroupIdCheck(SafetyHookContext& ctx);
 
 static auto hook_DispatchMessages = SafetyHookInline {};
-static auto hook_IsDipSwitchOn = SafetyHookInline {};
 static auto hook_Host_HandleRequestJoin = SafetyHookInline {};
 static auto hook_Client_RecvStartRecruit_groupIdCheck = SafetyHookMid {};
 static auto hook_Client_RecvFinishRecruit_groupIdCheck = SafetyHookMid {};
+static auto hook_Client_State_Connect_updateFunc_timeoutCheck = SafetyHookMid {};
 
 void detour_DispatchMessages() {
     SteamAPI_RunCallbacks();
     virtual_socket_run_callbacks();
     hook_DispatchMessages.call();
-}
-
-bool __stdcall detour_IsDipSwitchOn(unsigned int index) {
-    if (index == 0) { // server/client dipswitch, always force server
-        return true;
-    }
-    return hook_IsDipSwitchOn.stdcall<bool>(index);
 }
 
 int __fastcall detour_Host_HandleRequestJoin(
@@ -74,6 +66,19 @@ void detour_Client_RecvRecruit_skipGroupIdCheck(SafetyHookContext& ctx) {
     // jnz   ...                  ; where we're at
     // ...                        ; continue checking for group ID
     ctx.eflags |= (1 << 6); // Set ZF=1 so the jump is not taken
+}
+
+void detour_Client_State_Connect_updateFunc_timeoutCheck(SafetyHookContext& ctx) {
+    // cmp   EAX, 0x3c            ; EAX: number of frames since last state change
+    // jbe   ...                  ; where we're at
+    // ...                        ; code for timeout
+    int32_t connect_timeout_frames = config::connect_timeout * 60;
+
+    if (ctx.eax < connect_timeout_frames) {
+        ctx.eflags |= (1 << 0); // CF = 1
+    } else if (ctx.eax == connect_timeout_frames) {
+        ctx.eflags |= (1 << 6); // ZF = 1
+    }
 }
 
 DWORD WINAPI load_mod(HINSTANCE hinstDLL, void* thread_handle) {
@@ -149,8 +154,6 @@ DWORD WINAPI load_mod(HINSTANCE hinstDLL, void* thread_handle) {
 
     hook_DispatchMessages = safetyhook::create_inline(
         hook_DispatchMessages_address, &detour_DispatchMessages);
-    hook_IsDipSwitchOn = safetyhook::create_inline(
-        hook_IsDipSwitchOn_address, &detour_IsDipSwitchOn);
     hook_Host_HandleRequestJoin = safetyhook::create_inline(
         hook_Host_HandleRequestJoin_address, &detour_Host_HandleRequestJoin);
     hook_Client_RecvStartRecruit_groupIdCheck = safetyhook::create_mid(
@@ -159,6 +162,9 @@ DWORD WINAPI load_mod(HINSTANCE hinstDLL, void* thread_handle) {
     hook_Client_RecvFinishRecruit_groupIdCheck = safetyhook::create_mid(
         hook_Client_RecvFinishRecruit_groupIdCheck_address,
         detour_Client_RecvRecruit_skipGroupIdCheck);
+    hook_Client_State_Connect_updateFunc_timeoutCheck = safetyhook::create_mid(
+        hook_Client_State_Connect_updateFunc_timeoutCheck_address,
+        detour_Client_State_Connect_updateFunc_timeoutCheck);
 
     spdlog::debug("enabling hooks");
 
@@ -179,12 +185,11 @@ void unload_mod() {
     virtual_socket_debug_dtor(nullptr);
     gui_dtor(nullptr);
     virtual_socket_dtor(nullptr);
+    hook_Client_State_Connect_updateFunc_timeoutCheck.reset();
     hook_Client_RecvFinishRecruit_groupIdCheck.reset();
     hook_Client_RecvStartRecruit_groupIdCheck.reset();
     hook_Host_HandleRequestJoin.reset();
     hook_DispatchMessages.reset();
-    hook_IsDipSwitchOn.reset();
-    SteamAPI_Shutdown();
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {

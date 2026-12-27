@@ -79,11 +79,12 @@ private:
 };
 
 static SteamCallbacks* g_SteamCallbacks = nullptr;
+
 static std::unordered_map<SOCKET, VirtualSocket> g_VirtualSockets;
 static std::deque<VirtualMessage> g_UdpRecvMessages;
-
 // SteamID -> 192.168.139.x subnet IP
 static std::vector<std::pair<CSteamID, uint32_t>> g_Peers;
+
 static uint32_t g_SelfVirtualIP = 0;
 static CSteamID g_LobbyID;
 static bool g_LobbyJoinable = false;
@@ -101,7 +102,6 @@ static VirtualSocket* find_virtual_socket_by_peer(CSteamID peerID);
 static msvc::std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self);
 static uint32_t __fastcall detour_projSys_AmNetwork_GetAddress(void* self);
 
-static SOCKET WSAAPI detour_socket(int af, int type, int protocol);
 static int WSAAPI detour_closesocket(SOCKET s);
 static int WSAAPI detour_select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, const timeval* timeout);
 static int WSAAPI detour_getpeername(SOCKET s, sockaddr* name, int* namelen);
@@ -115,7 +115,6 @@ static SOCKET WSAAPI detour_accept(SOCKET s, sockaddr* addr, int* addrlen);
 static int WSAAPI detour_send(SOCKET s, const char* buf, int len, int flags);
 static int WSAAPI detour_recv(SOCKET s, char* buf, int len, int flags);
 
-static SOCKET (WSAAPI *orig_socket)(int af, int type, int protocol);
 static int (WSAAPI *orig_closesocket)(SOCKET s);
 static int (WSAAPI *orig_select)(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, const timeval* timeout);
 static int (WSAAPI *orig_getpeername)(SOCKET s, sockaddr* name, int* namelen);
@@ -132,7 +131,6 @@ static int (WSAAPI *orig_recv)(SOCKET s, char* buf, int len, int flags);
 #define HOOK_SYMBOL(n, ord) { .name = #n, .ordinal = ord, .patch = (void*)detour_##n, .link = (void**)&orig_##n }
 
 static iat_hook_symbol hook_syms[] = {
-    HOOK_SYMBOL(socket, 23),
     HOOK_SYMBOL(closesocket, 3),
     HOOK_SYMBOL(select, 18),
     HOOK_SYMBOL(getpeername, 5),
@@ -559,37 +557,11 @@ static msvc::std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddres
 }
 
 static uint32_t __fastcall detour_projSys_AmNetwork_GetAddress(void* self) {
-    if (g_SelfVirtualIP == 0) {
-        return htonl(virtual_ip_from_index(0));
-    }
-
-    return htonl(g_SelfVirtualIP);
-}
-
-static SOCKET WSAAPI detour_socket(int af, int type, int protocol) {
-    SOCKET s = orig_socket(af, type, protocol);
-
-    if (s == INVALID_SOCKET
-        || (type != SOCK_STREAM && type != SOCK_DGRAM)) {
-        return s;
-    }
-
-    VirtualSocket v;
-
-    if (type == SOCK_STREAM) {
-        v.kind = VirtualSocket::Kind::Tcp;
-        v.state = VirtualSocket::TcpState::Idle;
-    } else if (type == SOCK_DGRAM) {
-        v.kind = VirtualSocket::Kind::Udp;
-    } else {
-        // unhandled socket type, should have been filtered out above
-        assert(false);
-    }
-
-    g_VirtualSockets[s] = std::move(v);
-
-    WSASetLastError(0);
-    return s;
+    return htonl(
+        g_SelfVirtualIP != 0
+            ? g_SelfVirtualIP
+            : virtual_ip_from_index(0)
+    );
 }
 
 static int WSAAPI detour_closesocket(SOCKET s) {
@@ -700,12 +672,15 @@ static int WSAAPI detour_select(int nfds, fd_set* readfds, fd_set* writefds, fd_
         return ready_virtual_readfds.fd_count + ready_virtual_writefds.fd_count;
     }
 
+    timeval tv_zero = { 0 };
     int result = orig_select(
         nfds,
         readfds != nullptr && real_readfds.fd_count > 0 ? &real_readfds : nullptr,
         writefds != nullptr && real_writefds.fd_count > 0 ? &real_writefds : nullptr,
         exceptfds,
-        timeout
+        ready_virtual_readfds.fd_count + ready_virtual_writefds.fd_count > 0
+            ? &tv_zero
+            : timeout
     );
 
     if (result == SOCKET_ERROR) {
@@ -793,29 +768,36 @@ static int WSAAPI detour_getsockname(SOCKET s, sockaddr* name, int* namelen) {
 }
 
 static int WSAAPI detour_bind(SOCKET s, const sockaddr* name, int namelen) {
-    if (name == nullptr || namelen < sizeof(sockaddr_in)) {
-        return orig_bind(s, name, namelen);
-    }
-
-    auto it = g_VirtualSockets.find(s);
-
-    if (it == g_VirtualSockets.end()) {
+    if (s == INVALID_SOCKET || name == nullptr || namelen < sizeof(sockaddr_in)) {
         return orig_bind(s, name, namelen);
     }
 
     const sockaddr_in* sa = (const sockaddr_in*)name;
+    uint32_t ip = ntohl(sa->sin_addr.s_addr);
 
-    if (sa->sin_family != AF_INET || ntohs(sa->sin_port) != C2C_PORT) {
-        // not a socket we want to emulate, so just skip it
-        g_VirtualSockets.erase(it);
-        return orig_bind(s, name, namelen);
+    if (g_VirtualSockets.find(s) == g_VirtualSockets.end()) {
+        if (sa->sin_family != AF_INET || ntohs(sa->sin_port) != C2C_PORT) {
+            return orig_bind(s, name, namelen);
+        }
+
+        VirtualSocket nv;
+
+        // This is technically not true, but we'll transition it to the
+        // appropriate types in later calls:
+        // - detour_listen: Udp -> Listen
+        // - detour_connect: Udp -> Tcp
+        nv.kind = VirtualSocket::Kind::Udp;
+        nv.addr = *sa;
+
+        g_VirtualSockets[s] = std::move(nv);
     }
 
-    uint32_t ip = ntohl(sa->sin_addr.s_addr);
+    VirtualSocket& v = g_VirtualSockets[s];
+
     spdlog::debug("detour_bind: virtualizing socket binding to {}.{}.{}.{}:{}",
         (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
 
-    it->second.addr = *(const sockaddr_in*)name;
+    v.addr = *sa;
 
     WSASetLastError(0);
     return 0;
@@ -825,10 +807,6 @@ static int WSAAPI detour_listen(SOCKET s, int backlog) {
     auto it = g_VirtualSockets.find(s);
 
     if (it == g_VirtualSockets.end()) {
-        return orig_listen(s, backlog);
-    }
-
-    if (it->second.kind != VirtualSocket::Kind::Tcp) {
         return orig_listen(s, backlog);
     }
 
@@ -849,21 +827,20 @@ static int WSAAPI detour_sendto(SOCKET s, const char* buf, int len, int flags, c
         return orig_sendto(s, buf, len, flags, to, tolen);
     }
 
-    auto it = g_VirtualSockets.find(s);
-
-    if (it == g_VirtualSockets.end()) {
-        return orig_sendto(s, buf, len, flags, to, tolen);
-    }
-
     const sockaddr_in* sa = (const sockaddr_in*)to;
+    uint32_t ip = ntohl(sa->sin_addr.s_addr);
 
-    if (sa->sin_family != AF_INET || ntohs(sa->sin_port) != C2C_PORT) {
-        // not a socket we want to emulate, so just skip it
-        g_VirtualSockets.erase(it);
-        return orig_sendto(s, buf, len, flags, to, tolen);
+    if (g_VirtualSockets.find(s) == g_VirtualSockets.end()) {
+        if (sa->sin_family != AF_INET || ntohs(sa->sin_port) != C2C_PORT) {
+            return orig_sendto(s, buf, len, flags, to, tolen);
+        }
+
+        VirtualSocket v;
+        v.kind = VirtualSocket::Kind::Udp;
+
+        g_VirtualSockets[s] = std::move(v);
     }
 
-    uint32_t ip = ntohl(sa->sin_addr.s_addr);
     spdlog::debug("detour_sendto: virtualizing sending to {}.{}.{}.{}:{}",
         (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port));
 
@@ -973,31 +950,30 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
         return orig_connect(s, name, namelen);
     }
 
-    auto it = g_VirtualSockets.find(s);
-
-    if (it == g_VirtualSockets.end()) {
-        return orig_connect(s, name, namelen);
-    }
-
     const sockaddr_in* sa = (const sockaddr_in*)name;
     uint32_t ip = ntohl(sa->sin_addr.s_addr);
 
-    if (it->second.kind != VirtualSocket::Kind::Tcp
-        || sa->sin_family != AF_INET
-        || ntohs(sa->sin_port) != C2C_PORT
-    ) {
-        // not a socket we want to emulate, so just skip it
-        g_VirtualSockets.erase(it);
-        return orig_connect(s, name, namelen);
+    if (g_VirtualSockets.find(s) == g_VirtualSockets.end()) {
+        if (sa->sin_family != AF_INET || ntohs(sa->sin_port) != C2C_PORT) {
+            return orig_connect(s, name, namelen);
+        }
+
+        VirtualSocket nv;
+        nv.kind = VirtualSocket::Kind::Tcp;
+        nv.state = VirtualSocket::TcpState::Idle;
+
+        g_VirtualSockets[s] = std::move(nv);
     }
 
+    VirtualSocket& v = g_VirtualSockets[s];
     CSteamID id = steam_id_from_virtual_ip(ip);
+
     spdlog::debug("detour_connect: virtualizing socket {} (state {}) connecting to {}.{}.{}.{}:{} (steam user {})",
-        (void*)s, (int)it->second.state,
+        (void*)s, (int)v.state,
         (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, ntohs(sa->sin_port),
         id.ConvertToUint64());
 
-    switch (it->second.state) {
+    switch (v.state) {
     case VirtualSocket::TcpState::Idle: {
         if (!id.IsValid()) {
             spdlog::error("detour_connect: failed to connect to target (could not determine steam ID from IP)");
@@ -1011,22 +987,22 @@ static int WSAAPI detour_connect(SOCKET s, const sockaddr* name, int namelen) {
         SteamNetworkingIdentity ident;
         ident.SetSteamID(id);
 
-        it->second.addr = *sa;
-        it->second.peer = id;
-        it->second.peer_ip = ip;
-        it->second.state = VirtualSocket::TcpState::Connecting;
-        it->second.conn = SteamNetworkingSockets()->ConnectP2P(
+        v.addr = *sa;
+        v.peer = id;
+        v.peer_ip = ip;
+        v.state = VirtualSocket::TcpState::Connecting;
+        v.conn = SteamNetworkingSockets()->ConnectP2P(
             ident, ntohs(sa->sin_port), 0, nullptr);
 
-        if (it->second.conn == k_HSteamNetConnection_Invalid) {
+        if (v.conn == k_HSteamNetConnection_Invalid) {
             spdlog::error("detour_connect: failed to connect to target (steam returned invalid handle)\n");
-            it->second.state = VirtualSocket::TcpState::Failed;
+            v.state = VirtualSocket::TcpState::Failed;
 
             WSASetLastError(WSAECONNREFUSED);
             return SOCKET_ERROR;
         }
 
-        spdlog::debug("detour_connect: steam connection handle: {}", it->second.conn);
+        spdlog::debug("detour_connect: steam connection handle: {}", v.conn);
 
         WSASetLastError(WSAEWOULDBLOCK);
         return SOCKET_ERROR;

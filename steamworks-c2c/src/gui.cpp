@@ -424,6 +424,10 @@ static std::string FormatVersionInfo(projSys::VersionInfo* versionInfo) {
 
 static HRESULT __cdecl detour_cgD3D9SetDevice(IDirect3DDevice9* pDevice) {
     if (pDevice != nullptr) {
+        hook_IDirect3D9Device.reset();
+        hook_IDirect3D9Device_EndScene.reset();
+        hook_IDirect3D9Device_Reset.reset();
+
         hook_IDirect3D9Device = safetyhook::create_vmt(pDevice);
         hook_IDirect3D9Device_EndScene = safetyhook::create_vm(hook_IDirect3D9Device, 42, detour_IDirect3D9Device_EndScene);
         hook_IDirect3D9Device_Reset = safetyhook::create_vm(hook_IDirect3D9Device, 16, detour_IDirect3D9Device_Reset);
