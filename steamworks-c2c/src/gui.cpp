@@ -479,7 +479,7 @@ static HRESULT __stdcall detour_IDirect3D9Device_Reset(IDirect3DDevice9* self, D
 }
 
 static LRESULT detour_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam) && g_ShowOverlay) {
+    if (g_ShowOverlay && ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam)) {
         return 1;
     }
 

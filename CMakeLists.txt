@@ -61,8 +61,12 @@ if (IPO_SUPPORTED)
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif ()
 
+add_subdirectory(modlib)
+include_directories(modlib/include)
+
 add_subdirectory(internal-level-sort)
 add_subdirectory(credit-clock)
 add_subdirectory(premium-freeish)
 add_subdirectory(steamworks-c2c)
 add_subdirectory(show-all-charters)
+add_subdirectory(steam-game-recording)

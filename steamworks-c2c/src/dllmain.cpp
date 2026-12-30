@@ -1,5 +1,3 @@
-#include "spdlog/common.h"
-#include "spdlog/logger.h"
 #include <memory>
 #include <span>
 
