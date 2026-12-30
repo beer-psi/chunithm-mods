@@ -7,15 +7,17 @@
 
 namespace earth {
 
-// earth::StateMachine
 struct StateMachine;
 
 struct StateMachineVTable {
-    void (__thiscall *vf1)(StateMachine* self);
+    void (__thiscall *UpdateState)(StateMachine* self);
     void (__thiscall *vf2)(StateMachine* self, int a1);
     StateMachine* (__thiscall *Dtor)(StateMachine* self, uint8_t freeFlags);
 
-    void* vf4;
+    // A state can have a child state machine attached to it, which will be executed
+    // after the parent state machine. The default implementation is to query the
+    // Factory instance in StateMachineBase.
+    StateMachineBase* (__thiscall *CreateChildStateMachine)(StateMachine* self);
 
     void (__thiscall *InvokeCurrentStateInitFunc)(StateMachine* self);
     void (__thiscall *InvokeCurrentStateUpdateFunc)(StateMachine* self);
@@ -27,8 +29,8 @@ struct StateMachineVTable {
     //       self->StateMachineBase.Unk0C = 0
     //       self->StateMachineBase.NextState = -1
     // - Calls the initFunc for the next state (now the current state).
-    // - Does some other nonsense, not too sure.
-    void (__thiscall *UpdateState)(StateMachine* self);
+    // - Attaches the child state machine for this state by querying CreateChildStateMachine.
+    void (__thiscall *TransitionToNextState)(StateMachine* self);
 };
 
 // State machines know how many states they have because it's templated.
@@ -49,10 +51,20 @@ struct StateMachine {
     // flag anymore.
     bool InvokeNextParam;
 
+    // If this is set to true, StateMachine.UpdateState becomes a no-op.
+    bool HasExited;
+
     // seems to just be some data attached to the state machine? this is not
     // necessarily the same type as the templated type, e.g. PlayMusic uses
     // it for some other game object.
     void* Context;
 };
+
+static_assert(offsetof(StateMachine, Params) == 0x58);
+static_assert(offsetof(StateMachine, InvokeNextParam) == 0x64);
+static_assert(offsetof(StateMachine, HasExited) == 0x65);
+static_assert(offsetof(StateMachine, Context) == 0x68);
+
+static_assert(sizeof(StateMachine) == 0x6C);
 
 }; // namespace earth

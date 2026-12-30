@@ -5,9 +5,9 @@ namespace std {
 
 template <class T>
 struct vector {
-    T* First;
-    T* Last;
-    T* End;
+    T* first;
+    T* last;
+    T* end;
 };
 
 }; // namespace msvc::std
