@@ -547,9 +547,9 @@ static VirtualSocket* find_virtual_socket_by_peer(CSteamID peerID) {
 }
 
 static msvc::std::string g_BroadcastAddress = {
-    .data = { .data = "192.168.139.255" },
-    .length = 15,
-    .capacity = 15,
+    ._data = "192.168.139.255",
+    ._length = 15,
+    ._capacity = 15,
 };
 
 static msvc::std::string* __fastcall detour_projSys_AmKeychip_GetBroadcastAddress(void* self) {

@@ -55,7 +55,7 @@ int __fastcall detour_Host_HandleRequestJoin(
     projCollab::Party::RequestJoin* requestJoin)
 {
     // Fake the groupId so that joins from other matching groups are allowed
-    requestJoin->groupId = self->Host_data._recruitInfo.groupId;
+    requestJoin->groupId = self->_recruitInfo.groupId;
 
     return hook_Host_HandleRequestJoin.fastcall<int>(self, edx, result, member, requestJoin);
 }
